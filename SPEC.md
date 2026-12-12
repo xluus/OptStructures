@@ -46,10 +46,10 @@ NewStructureID = Expression [Code=..., Type=..., Color=..., High_Resolution=...]
 | Union (OR) | `A + B` | |
 | Subtraction (SUB) | `A - B` | Requires spaces around `-`; supports hyphenated IDs (`Lung-GTV` or `"Lung-GTV"`) |
 | Intersection (AND) | `A & B` or `A && B` | Higher precedence than `+`/`-` |
-| Symmetric Margin | `Margin(CTV, 5mm)` / `CTV + 5 mm` / `CTV - 5 mm` | Works on nested expressions too |
-| Asymmetric Margin | `AsymMargin(CTV, Outer/Inner, L=..., R=..., A=..., P=..., S=..., I=...)` | Unspecified directions default to `0 mm` |
+| Symmetric Margin | `Margin(CTV, 5mm)` / `CTV + 5 mm` / `CTV - 5 mm` | Postfix `+`/`-` margin binds tightly to the preceding structure or parenthesized expression (higher precedence than `&`, `+`, `-`) |
+| Asymmetric Margin | `AsymMargin(CTV, Outer/Inner, L=..., R=..., A=..., P=..., S=..., I=...)` | Unspecified directions default to `0 mm`; maps patient directions via image orientation |
 | Ring / Shell | `Ring(PTV, inner=0.5cm, outer=2cm)` or `Ring(PTV, 0.5cm, 2cm)` | `Margin(outer) - Margin(inner)` |
-| Wildcards | `PTV*`, `GTV*`, `CTV*`, `ITV*` | Union (`+`) of all non-empty structures with matching `DicomType` and name prefix |
+| Wildcards | `PTV*`, `GTV*`, `CTV*`, `ITV*` | Union (`+`) of all non-empty structures with matching `DicomType` and name prefix (`ITV*` accepts `ITV`, `CTV`, or `IRRAD_VOLUME`) |
 
 ### Examples
 ```text
@@ -74,18 +74,16 @@ No inputs. Performs three actions:
 3. **`BODY` update:**
    - `BODY = BODY - NS_Wires` while keeping `BODY` at standard resolution (using a temporary standard-res wire copy).
 
-### 4.2 `autocropptv(dose_gradient = 8%)`
-- Validates `dose_gradient` in `4% – 8%` (otherwise logs error).
+### 4.2 `autocropptv(dose_gradient = 2)`
+- Validates `dose_gradient` in `0` (4%), `1` (6%), or `2` (8%, default); otherwise logs error.
 - Finds all non-empty `DicomType == "PTV"` structures; extracts dose in cGy from `PTVXXXX_Site` or `PTV_XXXX`.
 - Ignores PTV-type structures without a dose number (e.g., `PTV_All`) and logs a notice.
 - Errors if 0 or 1 distinct dose levels are found.
 - Unions structures sharing the same dose level before cropping.
 - Crops each lower dose level from **all** higher dose levels using:
   $$\text{margin (mm)} = \frac{D_{\text{high}} - D_{\text{low}}}{D_{\text{high}} \times \text{dose\_gradient}}$$
-- Output naming (`Type=PTV`, `High_Resolution=true`, random color):
-  - 2 levels: `optPTVL_PTVH`
-  - 3 levels: `optPTVL_PTVM`, `optPTVM_PTVH`
-  - 4+ levels ($D_1 < D_2 < \dots < D_n$): `optPTV1` ... `optPTV(n-1)` (ascending from lowest dose; highest stays uncropped).
+- Output naming (`Type=CONTROL`, `High_Resolution=true`, random color):
+  - Uniformly `zPTV<dose>_opt` for each lower dose level $D_1 < \dots < D_{n-1}$ (e.g., `zPTV5660_opt`, `zPTV6000_opt`); the highest dose level $D_n$ stays uncropped.
 
 ### 4.3 `CI(PTV, Dose)`
 - Requires an open plan with calculated dose (`context.PlanSetup != null && context.PlanSetup.Dose != null`); otherwise logs error.

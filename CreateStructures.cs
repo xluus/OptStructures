@@ -51,14 +51,12 @@ using VMS.TPS.Common.Model.Types;
 //     inside skin ring BODY+5mm - BODY-3mm on Brain slices), Body_Identify = BODY + NS_Wires
 //     [Type=Organ, Color=Brown, High_Resolution=true], and updates BODY = BODY - NS_Wires [High_Resolution=false].
 //
-//   autocropptv(dose_gradient = 8%)
-//     Dose gradient range: 4% - 8%. Reads dose from PTVXXXX_Site or PTV_XXXX (DicomType == PTV),
+//   autocropptv(dose_gradient = 2)
+//     dose_gradient levels: 0 = 4%, 1 = 6%, 2 = 8% (default: 2). Reads dose from PTVXXXX_Site or PTV_XXXX (DicomType == PTV),
 //     unions same-dose PTVs, and crops each lower level from all higher levels:
-//       margin = (HighDose - LowDose) / (HighDose * dose_gradient)
-//     Outputs [Type=PTV, High_Resolution=true, Color=random]:
-//       2 levels  -> optPTVL_PTVH
-//       3 levels  -> optPTVL_PTVM, optPTVM_PTVH
-//       4+ levels -> optPTV1, optPTV2, ... (ascending from lowest dose)
+//       margin = (HighDose - LowDose) / (HighDose * gradient)
+//     Outputs [Type=CONTROL, High_Resolution=true, Color=random]:
+//       zPTV<dose>_opt for each lower dose level (e.g., zPTV5660_opt, zPTV6000_opt; highest dose stays uncropped)
 //
 //   // HI(HS = 110%, CS = 95%)   (to be developed)
 //
@@ -525,29 +523,45 @@ namespace VMS.TPS
             bool targetHighRes = options.HighResolution.HasValue ? options.HighResolution.Value : allInputsArePtv;
 
             Dictionary<Structure, Structure> tempResCopies = new Dictionary<Structure, Structure>();
-            SegmentVolume resultVolume;
+            Structure selfOverwriteSnapshot = null;
 
             try
             {
-                resultVolume = EvaluateAst(ast, ss, targetHighRes, tempResCopies);
+                SegmentVolume resultVolume = EvaluateAst(ast, ss, targetHighRes, tempResCopies);
+
+                if (existing != null && referencedInputs.Contains(existing))
+                {
+                    string desiredType = options.TypeExplicit ? options.DicomType : "CONTROL";
+                    bool willDeleteExisting =
+                        (existing.IsHighResolution && !targetHighRes) ||
+                        (options.TypeExplicit && !existing.DicomType.Equals(desiredType, StringComparison.OrdinalIgnoreCase));
+
+                    if (willDeleteExisting)
+                    {
+                        selfOverwriteSnapshot = CreateTempStructure(ss, targetHighRes);
+                        selfOverwriteSnapshot.SegmentVolume = resultVolume;
+                        resultVolume = selfOverwriteSnapshot.SegmentVolume;
+                    }
+                }
+
+                Structure target = PrepareTargetStructure(context, targetId, options, targetHighRes, out string prepError);
+                if (target == null)
+                {
+                    report.Failed.Add($"'{targetId}': {prepError}");
+                    return;
+                }
+
+                target.SegmentVolume = resultVolume;
+
+                string colorLabel = options.ColorExplicit ? options.ColorName : $"{options.AssignedColorName} (random)";
+                string emptyNote = target.IsEmpty ? " [Warning: resulting volume is empty]" : $" ({target.Volume:F2} cc)";
+                report.Created.Add($"'{target.Id}' [Type={target.DicomType}, HighRes={target.IsHighResolution}, Color={colorLabel}]{emptyNote}");
             }
             finally
             {
+                SafeRemoveStructure(ss, selfOverwriteSnapshot);
                 CleanupTempStructures(ss, tempResCopies.Values);
             }
-
-            Structure target = PrepareTargetStructure(context, targetId, options, targetHighRes, out string prepError);
-            if (target == null)
-            {
-                report.Failed.Add($"'{targetId}': {prepError}");
-                return;
-            }
-
-            target.SegmentVolume = resultVolume;
-
-            string colorLabel = options.ColorExplicit ? options.ColorName : $"{options.AssignedColorName} (random)";
-            string emptyNote = target.IsEmpty ? " [Warning: resulting volume is empty]" : $" ({target.Volume:F2} cc)";
-            report.Created.Add($"'{target.Id}' [Type={target.DicomType}, HighRes={target.IsHighResolution}, Color={colorLabel}]{emptyNote}");
         }
 
         private bool IsPtvStructure(Structure s)
@@ -944,12 +958,15 @@ namespace VMS.TPS
                 else
                 {
                     Structure highSpill = ss.AddStructure("CONTROL", highSpillId);
-                    highSpill.ConvertToHighResolution();
+                    if (!highSpill.IsHighResolution && highSpill.CanConvertToHighResolution())
+                    {
+                        highSpill.ConvertToHighResolution();
+                    }
                     highSpill.Color = PickRandomColor(out string spillColorName);
                     highSpill.SegmentVolume = doseVolHiRes.Sub(ptvVolHiRes);
 
                     string spillEmpty = highSpill.IsEmpty ? " [Warning: resulting volume is empty]" : $" ({highSpill.Volume:F2} cc)";
-                    report.Created.Add($"'{highSpill.Id}' = {doseStruct.Id} - {ptv.Id} [Type=CONTROL, HighRes=true, Color={spillColorName} (random)]{spillEmpty}");
+                    report.Created.Add($"'{highSpill.Id}' = {doseStruct.Id} - {ptv.Id} [Type=CONTROL, HighRes={highSpill.IsHighResolution}, Color={spillColorName} (random)]{spillEmpty}");
                 }
 
                 // NS_CSn
@@ -960,12 +977,15 @@ namespace VMS.TPS
                 else
                 {
                     Structure coldspot = ss.AddStructure("CONTROL", coldspotId);
-                    coldspot.ConvertToHighResolution();
+                    if (!coldspot.IsHighResolution && coldspot.CanConvertToHighResolution())
+                    {
+                        coldspot.ConvertToHighResolution();
+                    }
                     coldspot.Color = PickRandomColor(out string coldColorName);
                     coldspot.SegmentVolume = ptvVolHiRes.Sub(doseVolHiRes);
 
                     string coldEmpty = coldspot.IsEmpty ? " [Note: no cold spot, volume is empty]" : $" ({coldspot.Volume:F2} cc)";
-                    report.Created.Add($"'{coldspot.Id}' = {ptv.Id} - {doseStruct.Id} [Type=CONTROL, HighRes=true, Color={coldColorName} (random)]{coldEmpty}");
+                    report.Created.Add($"'{coldspot.Id}' = {ptv.Id} - {doseStruct.Id} [Type=CONTROL, HighRes={coldspot.IsHighResolution}, Color={coldColorName} (random)]{coldEmpty}");
                 }
             }
             finally
@@ -1193,8 +1213,10 @@ namespace VMS.TPS
             if (!nsWires.IsHighResolution)
             {
                 if (nsWires.CanConvertToHighResolution())
+                {
                     nsWires.ConvertToHighResolution();
-                else
+                }
+                else if (!(image.XSize <= 256 && image.YSize <= 256))
                 {
                     report.Failed.Add("[srs_wire] Existing 'NS_Wires' could not be converted to high-resolution.");
                     return;
@@ -1228,26 +1250,45 @@ namespace VMS.TPS
                 }
                 else
                 {
-                    Structure tempBody = CreateTempStructure(ss, requireHighRes: false);
+                    Structure tempBody = null;
                     try
                     {
-                        if (body.IsHighResolution)
+                        SegmentVolume bodyVol;
+                        if (nsWires.IsHighResolution)
                         {
-                            tempBody.ConvertToHighResolution();
-                            tempBody.SegmentVolume = body.SegmentVolume;
+                            if (!body.IsHighResolution)
+                            {
+                                tempBody = CreateTempStructure(ss, requireHighRes: false);
+                                tempBody.SegmentVolume = body.SegmentVolume;
+                                if (tempBody.CanConvertToHighResolution())
+                                    tempBody.ConvertToHighResolution();
+                                bodyVol = tempBody.SegmentVolume;
+                            }
+                            else
+                            {
+                                bodyVol = body.SegmentVolume;
+                            }
+
+                            if (!bodyIdentify.IsHighResolution && bodyIdentify.CanConvertToHighResolution())
+                            {
+                                bodyIdentify.ConvertToHighResolution();
+                            }
                         }
                         else
                         {
-                            tempBody.SegmentVolume = body.SegmentVolume;
-                            tempBody.ConvertToHighResolution();
+                            if (body.IsHighResolution)
+                            {
+                                tempBody = CreateTempStructure(ss, requireHighRes: false);
+                                CopyContoursBetweenStructures(image, body, tempBody);
+                                bodyVol = tempBody.SegmentVolume;
+                            }
+                            else
+                            {
+                                bodyVol = body.SegmentVolume;
+                            }
                         }
 
-                        if (!bodyIdentify.IsHighResolution)
-                        {
-                            bodyIdentify.ConvertToHighResolution();
-                        }
-
-                        bodyIdentify.SegmentVolume = tempBody.SegmentVolume.Or(nsWires.SegmentVolume);
+                        bodyIdentify.SegmentVolume = bodyVol.Or(nsWires.SegmentVolume);
                     }
                     finally
                     {
@@ -1280,7 +1321,7 @@ namespace VMS.TPS
                 Structure tempWireStd = CreateTempStructure(ss, requireHighRes: false);
                 try
                 {
-                    if (wirePolygonsBySlice.Count > 0)
+                    if (buildNsWires && wirePolygonsBySlice.Count > 0)
                     {
                         ApplyTracedPolygons(tempWireStd, wirePolygonsBySlice);
                     }
@@ -1304,32 +1345,43 @@ namespace VMS.TPS
         }
 
         // =========================================================================
-        // 6. Built-in Command: autocropptv(dose_gradient = 8%)
+        // 6. Built-in Command: autocropptv(dose_gradient = 2)   [0 = 4%, 1 = 6%, 2 = 8%]
         // =========================================================================
         private void ExecuteAutoCropPtv(ScriptContext context, string stmt, ref ConflictPolicy conflictPolicy, ExecutionReport report)
         {
             StructureSet ss = context.StructureSet;
 
-            double gradientPercent = 8.0;
+            int gradientLevel = 2;
             Match argMatch = Regex.Match(stmt, @"^autocropptv\s*\((.*)\)$", RegexOptions.IgnoreCase);
             if (argMatch.Success)
             {
                 string inner = argMatch.Groups[1].Value.Trim();
                 if (!string.IsNullOrEmpty(inner))
                 {
-                    Match gMatch = Regex.Match(inner, @"^(?:dose_gradient\s*=\s*)?([0-9]+(?:\.[0-9]+)?)\s*%?$", RegexOptions.IgnoreCase);
-                    if (!gMatch.Success || !double.TryParse(gMatch.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out gradientPercent))
+                    Match gMatch = Regex.Match(inner, @"^(?:dose_gradient\s*=\s*)?([+-]?\d+)$", RegexOptions.IgnoreCase);
+                    if (!gMatch.Success || !int.TryParse(gMatch.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out gradientLevel))
                     {
-                        report.Failed.Add($"[{stmt}] -> Invalid dose_gradient parameter. Example: autocropptv(dose_gradient = 8%)");
+                        report.Failed.Add($"[{stmt}] -> Invalid dose_gradient parameter. Expected 0 (4%), 1 (6%), or 2 (8%). Example: autocropptv(dose_gradient = 2)");
                         return;
                     }
                 }
             }
 
-            if (gradientPercent < 4.0 || gradientPercent > 8.0)
+            double gradientPercent;
+            switch (gradientLevel)
             {
-                report.Failed.Add($"[{stmt}] -> Error: dose_gradient ({gradientPercent:0.##}%) must be in the range of 4% to 8%.");
-                return;
+                case 0:
+                    gradientPercent = 4.0;
+                    break;
+                case 1:
+                    gradientPercent = 6.0;
+                    break;
+                case 2:
+                    gradientPercent = 8.0;
+                    break;
+                default:
+                    report.Failed.Add($"[{stmt}] -> Error: dose_gradient ({gradientLevel}) must be 0 (4%), 1 (6%), or 2 (8%).");
+                    return;
             }
 
             double doseGradient = gradientPercent / 100.0;
@@ -1402,19 +1454,11 @@ namespace VMS.TPS
                 for (int i = 0; i < n - 1; i++)
                 {
                     int lowDose = sortedDoses[i];
-                    string optName;
-
-                    if (n == 2)
+                    string optName = $"zPTV{lowDose.ToString(CultureInfo.InvariantCulture)}_opt";
+                    if (optName.Length > MaxStructureIdLength)
                     {
-                        optName = "optPTVL_PTVH";
-                    }
-                    else if (n == 3)
-                    {
-                        optName = (i == 0) ? "optPTVL_PTVM" : "optPTVM_PTVH";
-                    }
-                    else
-                    {
-                        optName = $"optPTV{i + 1}";
+                        report.Failed.Add($"[autocropptv] Generated structure ID '{optName}' exceeds Eclipse's {MaxStructureIdLength}-character limit.");
+                        continue;
                     }
 
                     Structure existing = FindStructureById(ss, optName);
@@ -1437,7 +1481,7 @@ namespace VMS.TPS
 
                     StructureOptions opts = new StructureOptions
                     {
-                        DicomType = "PTV",
+                        DicomType = "CONTROL",
                         TypeExplicit = true,
                         ColorExplicit = false,
                         HighResolution = true
@@ -1454,8 +1498,8 @@ namespace VMS.TPS
 
                     string emptyNote = target.IsEmpty ? " [Warning: resulting volume is empty]" : $" ({target.Volume:F2} cc)";
                     report.Created.Add(
-                        $"'{target.Id}' (base {lowDose} cGy cropped from {string.Join(", ", cropDetails)} @ {gradientPercent:0.##}%/mm) " +
-                        $"[Type=PTV, HighRes=true, Color={opts.AssignedColorName} (random)]{emptyNote}");
+                        $"'{target.Id}' (base {lowDose} cGy cropped from {string.Join(", ", cropDetails)} @ {gradientPercent:0.##}%/mm (level {gradientLevel})) " +
+                        $"[Type={target.DicomType}, HighRes={target.IsHighResolution}, Color={opts.AssignedColorName} (random)]{emptyNote}");
                 }
             }
             finally
@@ -1539,6 +1583,7 @@ namespace VMS.TPS
                 }
             }
 
+            bool createdNew = (target == null);
             if (target == null)
             {
                 StructureCode matchedCode = !string.IsNullOrWhiteSpace(desiredCodeName)
@@ -1601,8 +1646,9 @@ namespace VMS.TPS
                 {
                     target.ConvertToHighResolution();
                 }
-                else
+                else if (!(ss.Image != null && ss.Image.XSize <= 256 && ss.Image.YSize <= 256))
                 {
+                    if (createdNew) SafeRemoveStructure(ss, target);
                     error = $"Structure '{target.Id}' could not be converted to high-resolution.";
                     return null;
                 }
@@ -1661,7 +1707,7 @@ namespace VMS.TPS
                 if (ss.CanAddStructure("CONTROL", tmpId))
                 {
                     Structure tmp = ss.AddStructure("CONTROL", tmpId);
-                    if (requireHighRes && !tmp.IsHighResolution)
+                    if (requireHighRes && !tmp.IsHighResolution && tmp.CanConvertToHighResolution())
                     {
                         tmp.ConvertToHighResolution();
                     }
@@ -1693,13 +1739,23 @@ namespace VMS.TPS
                 // Upsample standard-res -> temporary high-res copy (original stays untouched)
                 Structure tmp = CreateTempStructure(ss, requireHighRes: false);
                 tmp.SegmentVolume = src.SegmentVolume;
-                tmp.ConvertToHighResolution();
-                tempCache[src] = tmp;
-                return tmp.SegmentVolume;
+                if (tmp.CanConvertToHighResolution())
+                {
+                    tmp.ConvertToHighResolution();
+                    tempCache[src] = tmp;
+                    return tmp.SegmentVolume;
+                }
+                // Image does not support high-res conversion (e.g. <= 256x256); src is already at native max resolution
+                SafeRemoveStructure(ss, tmp);
+                return src.SegmentVolume;
             }
             else
             {
                 // Downsample high-res -> temporary standard-res copy via slice contours (original stays untouched)
+                if (ss.Image == null)
+                {
+                    throw new InvalidOperationException($"Cannot downsample high-resolution structure '{src.Id}' because Structure Set has no associated 3D image.");
+                }
                 Structure tmp = CreateTempStructure(ss, requireHighRes: false);
                 CopyContoursBetweenStructures(ss.Image, src, tmp);
                 tempCache[src] = tmp;
@@ -1825,6 +1881,17 @@ namespace VMS.TPS
 
         private List<Structure> ResolveWildcardStructures(StructureSet ss, string prefix)
         {
+            if (prefix.Equals("ITV", StringComparison.OrdinalIgnoreCase))
+            {
+                return ss.Structures
+                    .Where(s => s.HasSegment && !s.IsEmpty &&
+                                s.Id.StartsWith("ITV", StringComparison.OrdinalIgnoreCase) &&
+                                (s.DicomType.Equals("ITV", StringComparison.OrdinalIgnoreCase) ||
+                                 s.DicomType.Equals("CTV", StringComparison.OrdinalIgnoreCase) ||
+                                 s.DicomType.Equals("IRRAD_VOLUME", StringComparison.OrdinalIgnoreCase)))
+                    .ToList();
+            }
+
             return ss.Structures
                 .Where(s => s.HasSegment && !s.IsEmpty &&
                             s.DicomType.Equals(prefix, StringComparison.OrdinalIgnoreCase) &&
@@ -1878,7 +1945,7 @@ namespace VMS.TPS
             if (node is AsymMarginNode an)
             {
                 SegmentVolume inner = EvaluateAst(an.Inner, ss, highResMode, tempCache);
-                return ApplyAsymmetricMargin(inner, an.Geometry, an.R, an.L, an.A, an.P, an.I, an.S);
+                return ApplyAsymmetricMargin(ss.Image, inner, an.Geometry, an.R, an.L, an.A, an.P, an.I, an.S);
             }
 
             if (node is RingNode rn)
@@ -1911,6 +1978,7 @@ namespace VMS.TPS
         }
 
         private SegmentVolume ApplyAsymmetricMargin(
+            Image image,
             SegmentVolume vol,
             StructureMarginGeometry geometry,
             double rMm, double lMm,
@@ -1920,11 +1988,22 @@ namespace VMS.TPS
             if (rMm < 0 || lMm < 0 || aMm < 0 || pMm < 0 || iMm < 0 || sMm < 0)
                 throw new ArgumentException("AsymMargin directional values must be >= 0 (use Outer or Inner to set expand/shrink).");
 
-            // DICOM LPS coordinate mapping:
-            // x1 = -X (Right), x2 = +X (Left), y1 = -Y (Anterior), y2 = +Y (Posterior), z1 = -Z (Inferior), z2 = +Z (Superior)
-            double remX1 = rMm, remX2 = lMm;
-            double remY1 = aMm, remY2 = pMm;
-            double remZ1 = iMm, remZ2 = sMm;
+            // AxisAlignedMargins operates along the image's X/Y/Z axes, whereas Image.XDirection/YDirection/ZDirection
+            // map image axes into DICOM patient LPS coordinates (-X=R, +X=L, -Y=A, +Y=P, -Z=I, +Z=S) for any patient orientation.
+            VVector xDir = (image != null && !double.IsNaN(image.XDirection.x)) ? image.XDirection : new VVector(1, 0, 0);
+            VVector yDir = (image != null && !double.IsNaN(image.YDirection.x)) ? image.YDirection : new VVector(0, 1, 0);
+            VVector zDir = (image != null && !double.IsNaN(image.ZDirection.x)) ? image.ZDirection : new VVector(0, 0, 1);
+
+            VVector negX = new VVector(-xDir.x, -xDir.y, -xDir.z);
+            VVector negY = new VVector(-yDir.x, -yDir.y, -yDir.z);
+            VVector negZ = new VVector(-zDir.x, -zDir.y, -zDir.z);
+
+            double remX1 = MapImageAxisDirectionToAnatomicalMargin(negX, rMm, lMm, aMm, pMm, iMm, sMm);
+            double remX2 = MapImageAxisDirectionToAnatomicalMargin(xDir, rMm, lMm, aMm, pMm, iMm, sMm);
+            double remY1 = MapImageAxisDirectionToAnatomicalMargin(negY, rMm, lMm, aMm, pMm, iMm, sMm);
+            double remY2 = MapImageAxisDirectionToAnatomicalMargin(yDir, rMm, lMm, aMm, pMm, iMm, sMm);
+            double remZ1 = MapImageAxisDirectionToAnatomicalMargin(negZ, rMm, lMm, aMm, pMm, iMm, sMm);
+            double remZ2 = MapImageAxisDirectionToAnatomicalMargin(zDir, rMm, lMm, aMm, pMm, iMm, sMm);
 
             SegmentVolume current = vol;
             while (remX1 > 1e-6 || remX2 > 1e-6 || remY1 > 1e-6 || remY2 > 1e-6 || remZ1 > 1e-6 || remZ2 > 1e-6)
@@ -1941,6 +2020,23 @@ namespace VMS.TPS
             }
 
             return current;
+        }
+
+        private double MapImageAxisDirectionToAnatomicalMargin(
+            VVector axisDir,
+            double rMm, double lMm,
+            double aMm, double pMm,
+            double iMm, double sMm)
+        {
+            double ax = Math.Abs(axisDir.x);
+            double ay = Math.Abs(axisDir.y);
+            double az = Math.Abs(axisDir.z);
+
+            if (ax >= ay && ax >= az)
+                return axisDir.x >= 0 ? lMm : rMm;
+            if (ay >= ax && ay >= az)
+                return axisDir.y >= 0 ? pMm : aMm;
+            return axisDir.z >= 0 ? sMm : iMm;
         }
 
         // =========================================================================
@@ -2374,36 +2470,41 @@ namespace VMS.TPS
                 while (PeekIsOperator("+") || PeekIsOperator("-"))
                 {
                     string op = Consume().Text;
-                    if (IsNextDistance())
+                    ExprNode right = ParseIntersection();
+                    left = new BinaryNode
                     {
-                        double distMm = ParseUnsignedDistanceMm();
-                        double signedMm = (op == "-") ? -distMm : distMm;
-                        left = new MarginNode { Inner = left, MarginMm = signedMm };
-                    }
-                    else
-                    {
-                        ExprNode right = ParseIntersection();
-                        left = new BinaryNode
-                        {
-                            Left = left,
-                            Right = right,
-                            Operator = (op == "+") ? BinaryOp.Or : BinaryOp.Sub
-                        };
-                    }
+                        Left = left,
+                        Right = right,
+                        Operator = (op == "+") ? BinaryOp.Or : BinaryOp.Sub
+                    };
                 }
                 return left;
             }
 
             private ExprNode ParseIntersection()
             {
-                ExprNode left = ParsePrimary();
+                ExprNode left = ParsePostfixMargin();
                 while (PeekIsOperator("&"))
                 {
                     Consume();
-                    ExprNode right = ParsePrimary();
+                    ExprNode right = ParsePostfixMargin();
                     left = new BinaryNode { Left = left, Right = right, Operator = BinaryOp.And };
                 }
                 return left;
+            }
+
+            private ExprNode ParsePostfixMargin()
+            {
+                ExprNode node = ParsePrimary();
+                while ((PeekIsOperator("+") || PeekIsOperator("-")) &&
+                       (_pos + 1 < _tokens.Count && _tokens[_pos + 1].Kind == TokenKind.Number))
+                {
+                    string op = Consume().Text;
+                    double distMm = ParseUnsignedDistanceMm();
+                    double signedMm = (op == "-") ? -distMm : distMm;
+                    node = new MarginNode { Inner = node, MarginMm = signedMm };
+                }
+                return node;
             }
 
             private ExprNode ParsePrimary()
@@ -2545,11 +2646,6 @@ namespace VMS.TPS
                     throw new FormatException("Ring() requires both inner and outer margins.");
 
                 return new RingNode { Inner = target, InnerMm = innerMm.Value, OuterMm = outerMm.Value };
-            }
-
-            private bool IsNextDistance()
-            {
-                return _pos < _tokens.Count && Peek().Kind == TokenKind.Number;
             }
 
             private double ParseSignedDistanceMm()
