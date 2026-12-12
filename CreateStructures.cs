@@ -10,6 +10,7 @@ using System.Windows.Controls;
 using System.Windows.Media;
 using VMS.TPS.Common.Model.API;
 using VMS.TPS.Common.Model.Types;
+using Image = VMS.TPS.Common.Model.API.Image;
 
 // ==============================================================================
 // ESAPI Structure Formula Generator (ARIA 18.1 / ESAPI 18.0)
