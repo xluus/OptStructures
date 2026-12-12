@@ -1,8 +1,9 @@
 # ESAPI Structure Formula Generator — Specification (v1.2.0.0)
 
 ## 1. Goal & Platform
-A writeable C# / WPF binary plug-in (`Script.cs`) for **Varian ARIA v18.1 / Eclipse ESAPI v18.0** that pops up a minimal multi-line input window for generating structures from formulas and built-in clinical commands.
+A writeable C# / WPF binary plug-in (`CreateStructures.cs` -> `CreateStructures.esapi.dll`) for **Varian ARIA v18.1 / Eclipse ESAPI v18.0** that pops up a minimal multi-line input window for generating structures from formulas and built-in clinical commands.
 
+- **Build / Project Files:** `CreateStructures.sln`, `CreateStructures.csproj` (`.NET Framework 4.8`, `x64`, ESAPI DLLs at `C:\Program Files\Varian\RTM\18.1\esapi\API\`).
 - **References:** `VMS.TPS.Common.Model.API`, `VMS.TPS.Common.Model.Types`, `PresentationCore`, `PresentationFramework`, `WindowsBase`, `System.Xaml`.
 - **Local API Docs (gitignored):** `docs/VMS.TPS.Common.Model.API.xml`, `docs/VMS.TPS.Common.Model.Types.xml`.
 
@@ -103,8 +104,7 @@ No inputs. Performs three actions:
 ---
 
 ## 5. Current Status & Suggested Next Steps
-- **Completed:** `Script.cs` (`v1.2.0.0`) implements the full formula engine, `srs_wire`, `autocropptv`, `CI`, blank popup UI, 4-button conflict dialog, and summary window.
+- **Completed:** `CreateStructures.cs` (`v1.2.0.0`) + `CreateStructures.csproj` / `CreateStructures.sln` implement and build the full formula engine, `srs_wire`, `autocropptv` (`dose_gradient` `0`/`1`/`2`, `zPTV<dose>_opt`), `CI`, orientation-aware `AsymMargin`, blank popup UI, 4-button conflict dialog, and summary window.
 - **Next Tasks:**
-  1. Compile `Script.cs` in Visual Studio Community (Windows) against ARIA 18.1 DLLs and verify 0 build errors.
-  2. Test `CI`, `srs_wire`, `autocropptv`, and `[High_Resolution=false]` on a test patient in Eclipse.
-  3. Design and implement the `HI(HS = 110%, CS = 95%)` command (use `/plan` in Copilot Chat first).
+  1. Test `CI`, `srs_wire`, `autocropptv`, `AsymMargin` across orientations, and `[High_Resolution=false]` on a test patient in Eclipse.
+  2. Design and implement the `HI(HS = 110%, CS = 95%)` command (use `/plan` in Copilot Chat first).
