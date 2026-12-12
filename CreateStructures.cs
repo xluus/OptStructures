@@ -14,6 +14,10 @@ using VMS.TPS.Common.Model.Types;
 // ==============================================================================
 // ESAPI Structure Formula Generator (ARIA 18.1 / ESAPI 18.0)
 // ==============================================================================
+// <copyright file="CreateStructures.cs" company="University of Miami SCCC">
+//     Copyright (c) 2026 Xueyan Lu. All rights reserved.
+// </copyright>
+// <author>Xueyan Lu</author>
 // Syntax:
 //   NewStructureID = Expression [Code=..., Type=..., Color=..., High_Resolution=...]
 //
@@ -71,6 +75,14 @@ using VMS.TPS.Common.Model.Types;
 //     If Dose is omitted, extracts dose strictly from PTVXXXX_Site or PTV_XXXX (cGy).
 // ==============================================================================
 
+
+[assembly: AssemblyTitle("CreateStructures")]
+[assembly: AssemblyDescription("ESAPI Structure Formula Generator ")]
+[assembly: AssemblyConfiguration("")]
+[assembly: AssemblyCompany("University of Miami SCCC")]
+[assembly: AssemblyProduct("Ethos Adaptive Template xml files")]
+// [assembly: AssemblyCopyright("Copyright © 2026 Xueyan Lu (MIT License)")]
+[assembly: AssemblyCopyright("Copyright © 2026 Xueyan Lu")]
 [assembly: AssemblyVersion("1.2.0.0")]
 [assembly: AssemblyFileVersion("1.2.0.0")]
 [assembly: AssemblyInformationalVersion("1.2")]
