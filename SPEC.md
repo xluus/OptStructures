@@ -1,8 +1,9 @@
 # ESAPI Structure Formula Generator — Specification (v1.2.0.0)
 
 ## 1. Goal & Platform
-A writeable C# / WPF binary plug-in (`Script.cs`) for **Varian ARIA v18.1 / Eclipse ESAPI v18.0** that pops up a minimal multi-line input window for generating structures from formulas and built-in clinical commands.
+A writeable C# / WPF binary plug-in (`CreateStructures.cs` -> `CreateStructures.esapi.dll`) for **Varian ARIA v18.1 / Eclipse ESAPI v18.0** that pops up a minimal multi-line input window for generating structures from formulas and built-in clinical commands.
 
+- **Build / Project Files:** `CreateStructures.sln`, `CreateStructures.csproj` (`.NET Framework 4.8`, `x64`, ESAPI DLLs at `C:\Program Files\Varian\RTM\18.1\esapi\API\`).
 - **References:** `VMS.TPS.Common.Model.API`, `VMS.TPS.Common.Model.Types`, `PresentationCore`, `PresentationFramework`, `WindowsBase`, `System.Xaml`.
 - **Local API Docs (gitignored):** `docs/VMS.TPS.Common.Model.API.xml`, `docs/VMS.TPS.Common.Model.Types.xml`.
 
@@ -121,8 +122,7 @@ No inputs. Performs three actions:
 ---
 
 ## 5. Current Status & Suggested Next Steps
-- **Completed:** `CreateStructures.cs` (`v1.2.0.0`) implements the full formula engine, `srs_wire`, `autocrop`, `CI`, `isodose`, blank popup UI with copyable Help window, direct replacement for formulas/`srs_wire`/`autocrop`, and summary window.
+- **Completed:** `CreateStructures.cs` (`v1.2.0.0`) + `CreateStructures.csproj` / `CreateStructures.sln` + `CreateStructures.Tests` implement and build the full formula engine, `srs_wire`, `autocrop` (`dose_gradient` `0`/`1`/`2`, `zPTV<dose>_opt`), `CI`, `isodose`, orientation-aware `AsymMargin`, blank popup UI with copyable Help window, direct replacement for formulas/`srs_wire`/`autocrop`, summary window, and 23 unit tests.
 - **Next Tasks:**
-  1. Compile `CreateStructures.cs` in Visual Studio Community (Windows) against ARIA 18.1 DLLs and verify 0 build errors.
-  2. Test `isodose`, `CI`, `srs_wire`, `autocrop`, and `[High_Resolution=false]` on a test patient in Eclipse.
-  3. Design and implement the `HI(HS = 110%, CS = 95%)` command (use `/plan` in Copilot Chat first).
+  1. Test `isodose`, `CI`, `srs_wire`, `autocrop`, `AsymMargin` across orientations, and `[High_Resolution=false]` on a test patient in Eclipse.
+  2. Design and implement the `HI(HS = 110%, CS = 95%)` command (use `/plan` in Copilot Chat first).
