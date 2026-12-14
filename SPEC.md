@@ -11,9 +11,10 @@ A writeable C# / WPF binary plug-in (`CreateStructures.cs` -> `CreateStructures.
 
 ## 2. User Interface
 1. **Formula Input Popup (`ShowFormulaInputWindow`):**
-   - Minimal WPF window: blank multi-line `TextBox`, **Help** button (bottom-left corner), and **Run** / **Cancel** buttons (bottom-right).
+   - Minimal WPF window: blank multi-line `TextBox` with Visual Studio–style caret-anchored autocomplete dropdown (lists all structures from the active Structure Set plus built-in functions/commands/wildcards; prefix matches ranked before contains matches; `↑`/`↓` to navigate, `Tab`/`Enter`/click to insert, `Esc` to dismiss; auto-quotes names with spaces), **Help** button (bottom-left corner), and **Run** / **Cancel** buttons (bottom-right).
    - Supports `#` and `//` comments and `;` statement separators.
    - Clicking **Help** opens a modeless, read-only, selectable/copyable **Usage & Examples** window (`CreateHelpWindow`) so users can copy examples directly into the input box.
+   - Explicit light-theme `ControlTemplate`s override Eclipse's dark WPF styling (white backgrounds, black text, blue selection highlight).
 2. **Existing Structure Behavior:**
    - **Formulas, `srs_wire`, and `autocrop`:** Replace existing structures directly without a prompt dialog.
    - If replacing an existing **high-res** structure with a **standard-res** result (or changing `DicomType`), delete and recreate it when editable.

@@ -370,5 +370,104 @@ namespace CreateStructures.Tests
             var simplified = _script.SimplifyCollinear(pts);
             Assert.AreEqual(4, simplified.Count);
         }
+
+        // =====================================================================
+        // 8. UI Control Templates & Autocomplete Helpers
+        // =====================================================================
+        [TestMethod]
+        public void LightUiTemplates_ParseCleanly()
+        {
+            var tbTemplate = Script.CreateLightTextBoxTemplate();
+            var btnTemplate = Script.CreateLightButtonTemplate();
+            var lbTemplate = Script.CreateLightListBoxTemplate();
+            var lbiStyle = Script.CreateLightListBoxItemStyle();
+            var itemTemplate = Script.CreateLightAutocompleteItemTemplate();
+
+            Assert.IsNotNull(tbTemplate);
+            Assert.IsNotNull(btnTemplate);
+            Assert.IsNotNull(lbTemplate);
+            Assert.IsNotNull(lbiStyle);
+            Assert.IsNotNull(itemTemplate);
+            Assert.IsNotNull(typeof(Script.AutocompleteItem).GetProperty("DisplayText"));
+        }
+
+        [TestMethod]
+        public void TryGetAutocompleteToken_ExtractsPrefixAndSkipsCommentsAndNumbers()
+        {
+            // Inside function call
+            string s1 = "NS_Ring = Ring(PTV";
+            Assert.IsTrue(Script.TryGetAutocompleteToken(s1, s1.Length, out int start1, out string p1, out bool q1));
+            Assert.AreEqual("PTV", p1);
+            Assert.AreEqual(15, start1);
+            Assert.IsFalse(q1);
+
+            // Quoted structure name with spaces
+            string s2 = "Cord = \"Spinal C";
+            Assert.IsTrue(Script.TryGetAutocompleteToken(s2, s2.Length, out int start2, out string p2, out bool q2));
+            Assert.AreEqual("Spinal C", p2);
+            Assert.AreEqual(7, start2);
+            Assert.IsTrue(q2);
+
+            // Hyphenated ID vs subtraction
+            string s3 = "A = Lung-G";
+            Assert.IsTrue(Script.TryGetAutocompleteToken(s3, s3.Length, out _, out string p3, out _));
+            Assert.AreEqual("Lung-G", p3);
+
+            string s4 = "A = B - P";
+            Assert.IsTrue(Script.TryGetAutocompleteToken(s4, s4.Length, out _, out string p4, out _));
+            Assert.AreEqual("P", p4);
+
+            // Comments must not trigger autocomplete
+            string c1 = "# PTV";
+            Assert.IsFalse(Script.TryGetAutocompleteToken(c1, c1.Length, out _, out _, out _));
+
+            string c2 = "A = B // PTV";
+            Assert.IsFalse(Script.TryGetAutocompleteToken(c2, c2.Length, out _, out _, out _));
+
+            // Digit-starting tokens are extracted so structures like "1. GTV2000_R_Occipital" can match by prefix
+            string n1 = "PTV = 1.";
+            Assert.IsTrue(Script.TryGetAutocompleteToken(n1, n1.Length, out int startN, out string pN, out bool qN));
+            Assert.AreEqual("1.", pN);
+            Assert.AreEqual(6, startN);
+            Assert.IsFalse(qN);
+        }
+
+        [TestMethod]
+        public void FilterAutocompleteItems_RanksPrefixBeforeContainsAndSupportsDigitPrefixedStructures()
+        {
+            var items = new List<Script.AutocompleteItem>
+            {
+                new Script.AutocompleteItem { MatchText = "PTV3000_Brainstem",       InsertText = "PTV3000_Brainstem",         DisplayText = "PTV3000_Brainstem" },
+                new Script.AutocompleteItem { MatchText = "Brainstem",               InsertText = "Brainstem",                 DisplayText = "Brainstem" },
+                new Script.AutocompleteItem { MatchText = "Brain",                   InsertText = "Brain",                     DisplayText = "Brain" },
+                new Script.AutocompleteItem { MatchText = "1. GTV2000_R_Occipital",  InsertText = "\"1. GTV2000_R_Occipital\"", DisplayText = "1. GTV2000_R_Occipital" }
+            };
+            Script.AddBuiltInAutocompleteItems(items);
+
+            // Prefix matches first (alphabetical), then contains matches
+            var brainMatches = Script.FilterAutocompleteItems(items, "brain", "brain");
+            Assert.AreEqual(3, brainMatches.Count);
+            Assert.AreEqual("Brain", brainMatches[0].MatchText);
+            Assert.AreEqual("Brainstem", brainMatches[1].MatchText);
+            Assert.AreEqual("PTV3000_Brainstem", brainMatches[2].MatchText);
+
+            // Digit prefix matches structures starting with '1' / '1.' without matching 'PTV3000' on '3'
+            var digitMatches = Script.FilterAutocompleteItems(items, "1.", "1.");
+            Assert.AreEqual(1, digitMatches.Count);
+            Assert.AreEqual("1. GTV2000_R_Occipital", digitMatches[0].MatchText);
+            Assert.AreEqual("\"1. GTV2000_R_Occipital\"", digitMatches[0].InsertText);
+
+            var marginDigitMatches = Script.FilterAutocompleteItems(items, "3", "3");
+            Assert.AreEqual(0, marginDigitMatches.Count);
+
+            // Built-in commands/functions appear
+            var isoMatches = Script.FilterAutocompleteItems(items, "iso", "iso");
+            Assert.AreEqual(1, isoMatches.Count);
+            Assert.AreEqual("isodose", isoMatches[0].InsertText);
+
+            // Exact single match hides popup so Enter creates a newline cleanly
+            var exactOnly = Script.FilterAutocompleteItems(items, "srs_wire", "srs_wire");
+            Assert.AreEqual(0, exactOnly.Count);
+        }
     }
 }

@@ -8,6 +8,9 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+using System.Windows.Markup;
 using System.Windows.Media;
 using VMS.TPS.Common.Model.API;
 using VMS.TPS.Common.Model.Types;
@@ -116,8 +119,7 @@ using Image = VMS.TPS.Common.Model.API.Image;
 [assembly: AssemblyCompany("")]
 [assembly: AssemblyProduct("CreateStructures")]
 [assembly: AssemblyCopyright("Copyright © 2026 Xueyan Lu (MIT License)")]
-[assembly: AssemblyVersion("1.2.0.0")]
-[assembly: AssemblyFileVersion("1.2.0.0")]
+[assembly: AssemblyVersion("1.2.*")]
 [assembly: AssemblyInformationalVersion("1.2")]
 [assembly: ESAPIScript(IsWriteable = true)]
 [assembly: InternalsVisibleTo("CreateStructures.Tests")]
@@ -169,8 +171,9 @@ namespace VMS.TPS
                 return;
             }
 
-            // 1. Show minimal blank WPF popup (multi-line text box + Run/Cancel)
-            string inputText = ShowFormulaInputWindow();
+            // 1. Show minimal blank WPF popup (multi-line text box + autocomplete + Help/Run/Cancel)
+            List<AutocompleteItem> autocompleteItems = BuildAutocompleteItems(context.StructureSet);
+            string inputText = ShowFormulaInputWindow(autocompleteItems);
             if (inputText == null)
             {
                 return; // User clicked Cancel or closed window
@@ -237,7 +240,287 @@ namespace VMS.TPS
         // =========================================================================
         // 1. UI Windows (Blank Minimal Input Popup, Help Window, Summary Window)
         // =========================================================================
-        private string ShowFormulaInputWindow()
+        internal static ControlTemplate CreateLightTextBoxTemplate()
+        {
+            const string xaml =
+                "<ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' " +
+                "xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' TargetType='TextBox'>" +
+                "<Border Background='{TemplateBinding Background}' " +
+                "BorderBrush='{TemplateBinding BorderBrush}' " +
+                "BorderThickness='{TemplateBinding BorderThickness}' SnapsToDevicePixels='True'>" +
+                "<ScrollViewer x:Name='PART_ContentHost' Focusable='False' />" +
+                "</Border>" +
+                "</ControlTemplate>";
+            return (ControlTemplate)XamlReader.Parse(xaml);
+        }
+
+        internal static ControlTemplate CreateLightButtonTemplate()
+        {
+            const string xaml =
+                "<ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' " +
+                "xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' TargetType='Button'>" +
+                "<Border x:Name='border' Background='{TemplateBinding Background}' " +
+                "BorderBrush='{TemplateBinding BorderBrush}' BorderThickness='1' CornerRadius='3' SnapsToDevicePixels='True'>" +
+                "<ContentPresenter HorizontalAlignment='Center' VerticalAlignment='Center' RecognizesAccessKey='True' />" +
+                "</Border>" +
+                "<ControlTemplate.Triggers>" +
+                "<Trigger Property='IsMouseOver' Value='True'>" +
+                "<Setter TargetName='border' Property='Background' Value='#FFEAEAEA' />" +
+                "</Trigger>" +
+                "<Trigger Property='IsPressed' Value='True'>" +
+                "<Setter TargetName='border' Property='Background' Value='#FFD6D6D6' />" +
+                "</Trigger>" +
+                "</ControlTemplate.Triggers>" +
+                "</ControlTemplate>";
+            return (ControlTemplate)XamlReader.Parse(xaml);
+        }
+
+        private static TextBox CreateStyledTextBox(string text, double fontSize, bool readOnly, double padding)
+        {
+            TextBox tb = new TextBox
+            {
+                Text = text,
+                IsReadOnly = readOnly,
+                IsReadOnlyCaretVisible = readOnly,
+                AcceptsReturn = !readOnly,
+                AcceptsTab = !readOnly,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+                FontFamily = new FontFamily("Consolas"),
+                FontSize = fontSize,
+                Padding = new Thickness(padding),
+                Background = Brushes.White,
+                Foreground = Brushes.Black,
+                CaretBrush = Brushes.Black,
+                SelectionBrush = Brushes.DodgerBlue,
+                SelectionOpacity = 0.45,
+                BorderBrush = Brushes.Gray,
+                BorderThickness = new Thickness(1),
+                OverridesDefaultStyle = true,
+                Style = new Style(typeof(TextBox)),
+                Template = CreateLightTextBoxTemplate()
+            };
+            tb.Resources[SystemColors.HighlightBrushKey] = Brushes.DodgerBlue;
+            tb.Resources[SystemColors.InactiveSelectionHighlightBrushKey] = Brushes.LightSteelBlue;
+            return tb;
+        }
+
+        private static Button CreateStyledButton(string content, double width, double height, Thickness? margin = null)
+        {
+            Button btn = new Button
+            {
+                Content = content,
+                Width = width,
+                Height = height,
+                Foreground = Brushes.Black,
+                Background = Brushes.White,
+                BorderBrush = Brushes.Gray,
+                OverridesDefaultStyle = true,
+                Style = new Style(typeof(Button)),
+                Template = CreateLightButtonTemplate()
+            };
+            if (margin.HasValue) btn.Margin = margin.Value;
+            return btn;
+        }
+
+        internal static ControlTemplate CreateLightListBoxTemplate()
+        {
+            const string xaml =
+                "<ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' " +
+                "xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' TargetType='ListBox'>" +
+                "<Border Background='White' BorderBrush='Gray' BorderThickness='1' SnapsToDevicePixels='True'>" +
+                "<ScrollViewer Focusable='False' Padding='1'>" +
+                "<ItemsPresenter SnapsToDevicePixels='True' />" +
+                "</ScrollViewer>" +
+                "</Border>" +
+                "</ControlTemplate>";
+            return (ControlTemplate)XamlReader.Parse(xaml);
+        }
+
+        internal static Style CreateLightListBoxItemStyle()
+        {
+            const string xaml =
+                "<Style xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' " +
+                "xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' TargetType='ListBoxItem'>" +
+                "<Setter Property='Focusable' Value='False' />" +
+                "<Setter Property='Foreground' Value='Black' />" +
+                "<Setter Property='Background' Value='White' />" +
+                "<Setter Property='Padding' Value='6,3' />" +
+                "<Setter Property='Template'>" +
+                "<Setter.Value>" +
+                "<ControlTemplate TargetType='ListBoxItem'>" +
+                "<Border x:Name='bd' Background='{TemplateBinding Background}' Padding='{TemplateBinding Padding}' SnapsToDevicePixels='True'>" +
+                "<ContentPresenter />" +
+                "</Border>" +
+                "<ControlTemplate.Triggers>" +
+                "<Trigger Property='IsMouseOver' Value='True'>" +
+                "<Setter TargetName='bd' Property='Background' Value='#FFEBF5FF' />" +
+                "</Trigger>" +
+                "<Trigger Property='IsSelected' Value='True'>" +
+                "<Setter TargetName='bd' Property='Background' Value='#FFB8DCFF' />" +
+                "</Trigger>" +
+                "</ControlTemplate.Triggers>" +
+                "</ControlTemplate>" +
+                "</Setter.Value>" +
+                "</Setter>" +
+                "</Style>";
+            return (Style)XamlReader.Parse(xaml);
+        }
+
+        internal static DataTemplate CreateLightAutocompleteItemTemplate()
+        {
+            const string xaml =
+                "<DataTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'>" +
+                "<TextBlock Text='{Binding DisplayText}' Foreground='Black' FontFamily='Consolas' FontSize='12.5' />" +
+                "</DataTemplate>";
+            return (DataTemplate)XamlReader.Parse(xaml);
+        }
+
+        private List<AutocompleteItem> BuildAutocompleteItems(StructureSet ss)
+        {
+            List<AutocompleteItem> items = new List<AutocompleteItem>();
+
+            if (ss != null && ss.Structures != null)
+            {
+                foreach (Structure s in ss.Structures
+                    .Where(st => st != null && !string.IsNullOrWhiteSpace(st.Id) && !st.Id.StartsWith("_TMP_", StringComparison.OrdinalIgnoreCase))
+                    .OrderBy(st => st.Id, StringComparer.OrdinalIgnoreCase))
+                {
+                    bool needsQuotes = s.Id.Any(char.IsWhiteSpace) || char.IsDigit(s.Id[0]) || s.Id[0] == '.';
+                    string insertText = needsQuotes ? $"\"{s.Id}\"" : s.Id;
+                    string displayText = s.IsEmpty ? $"{s.Id}  (empty)" : s.Id;
+                    items.Add(new AutocompleteItem
+                    {
+                        MatchText = s.Id,
+                        InsertText = insertText,
+                        DisplayText = displayText
+                    });
+                }
+            }
+
+            AddBuiltInAutocompleteItems(items);
+            return items;
+        }
+
+        internal static void AddBuiltInAutocompleteItems(List<AutocompleteItem> items)
+        {
+            items.Add(new AutocompleteItem { MatchText = "Margin",     InsertText = "Margin(",     DisplayText = "Margin(...)  [fn]" });
+            items.Add(new AutocompleteItem { MatchText = "AsymMargin", InsertText = "AsymMargin(", DisplayText = "AsymMargin(...)  [fn]" });
+            items.Add(new AutocompleteItem { MatchText = "Ring",       InsertText = "Ring(",       DisplayText = "Ring(...)  [fn]" });
+            items.Add(new AutocompleteItem { MatchText = "isodose",    InsertText = "isodose",     DisplayText = "isodose  [cmd]" });
+            items.Add(new AutocompleteItem { MatchText = "autocrop",   InsertText = "autocrop",    DisplayText = "autocrop  [cmd]" });
+            items.Add(new AutocompleteItem { MatchText = "CI",         InsertText = "CI",          DisplayText = "CI  [cmd]" });
+            items.Add(new AutocompleteItem { MatchText = "srs_wire",   InsertText = "srs_wire",    DisplayText = "srs_wire  [cmd]" });
+            items.Add(new AutocompleteItem { MatchText = "PTV*",       InsertText = "PTV*",        DisplayText = "PTV*  [wildcard]" });
+            items.Add(new AutocompleteItem { MatchText = "CTV*",       InsertText = "CTV*",        DisplayText = "CTV*  [wildcard]" });
+            items.Add(new AutocompleteItem { MatchText = "GTV*",       InsertText = "GTV*",        DisplayText = "GTV*  [wildcard]" });
+            items.Add(new AutocompleteItem { MatchText = "ITV*",       InsertText = "ITV*",        DisplayText = "ITV*  [wildcard]" });
+        }
+
+        internal static bool TryGetAutocompleteToken(string text, int caretIndex, out int tokenStart, out string prefix, out bool startsWithQuote)
+        {
+            tokenStart = caretIndex;
+            prefix = string.Empty;
+            startsWithQuote = false;
+
+            if (string.IsNullOrEmpty(text) || caretIndex <= 0 || caretIndex > text.Length)
+                return false;
+
+            int lineStart = text.LastIndexOf('\n', caretIndex - 1) + 1;
+
+            // Suppress autocomplete if caret is inside a comment (# or //) on the current line
+            bool inQuotes = false;
+            int lastOpenQuote = -1;
+            for (int k = lineStart; k < caretIndex; k++)
+            {
+                char ch = text[k];
+                if (ch == '"')
+                {
+                    inQuotes = !inQuotes;
+                    lastOpenQuote = inQuotes ? k : -1;
+                }
+                else if (!inQuotes)
+                {
+                    if (ch == '#') return false;
+                    if (ch == '/' && k + 1 < caretIndex && text[k + 1] == '/') return false;
+                }
+            }
+
+            if (inQuotes && lastOpenQuote >= lineStart)
+            {
+                startsWithQuote = true;
+                tokenStart = lastOpenQuote;
+                prefix = text.Substring(lastOpenQuote + 1, caretIndex - lastOpenQuote - 1);
+                return prefix.Length >= 1;
+            }
+
+            int i = caretIndex - 1;
+            while (i >= lineStart)
+            {
+                char c = text[i];
+                if (char.IsWhiteSpace(c) || c == '(' || c == ')' || c == '[' || c == ']' ||
+                    c == ',' || c == '+' || c == '&' || c == '=' || c == ';' || c == '"')
+                {
+                    break;
+                }
+                if (c == '-' && (i == lineStart || char.IsWhiteSpace(text[i - 1])))
+                {
+                    break;
+                }
+                i--;
+            }
+
+            tokenStart = i + 1;
+            if (tokenStart >= caretIndex) return false;
+
+            prefix = text.Substring(tokenStart, caretIndex - tokenStart);
+            return prefix.Length > 0;
+        }
+
+        internal static List<AutocompleteItem> FilterAutocompleteItems(List<AutocompleteItem> allItems, string prefix, string rawToken, bool startsWithQuote = false)
+        {
+            if (allItems == null || string.IsNullOrEmpty(prefix))
+                return new List<AutocompleteItem>();
+
+            // When typing a digit/dot prefix outside quotes (e.g., '1' or '5'), only match names starting with
+            // that prefix so digit-prefixed structures like '1. GTV2000_R_Occipital' appear without popping up
+            // on margins/doses like 'CTV + 5mm' or 'isodose(100%)'.
+            bool prefixOnly = !startsWithQuote && (char.IsDigit(prefix[0]) || prefix[0] == '.');
+
+            List<AutocompleteItem> prefixMatches = new List<AutocompleteItem>();
+            List<AutocompleteItem> containsMatches = new List<AutocompleteItem>();
+
+            foreach (AutocompleteItem item in allItems)
+            {
+                if (item.MatchText.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    prefixMatches.Add(item);
+                }
+                else if (!prefixOnly && item.MatchText.IndexOf(prefix, StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    containsMatches.Add(item);
+                }
+            }
+
+            prefixMatches.Sort((a, b) => string.Compare(a.MatchText, b.MatchText, StringComparison.OrdinalIgnoreCase));
+            containsMatches.Sort((a, b) => string.Compare(a.MatchText, b.MatchText, StringComparison.OrdinalIgnoreCase));
+
+            List<AutocompleteItem> combined = new List<AutocompleteItem>(prefixMatches.Count + containsMatches.Count);
+            combined.AddRange(prefixMatches);
+            combined.AddRange(containsMatches);
+
+            // If the user already typed the only exact match, hide the popup so Enter inserts a newline naturally
+            if (combined.Count == 1 &&
+                (combined[0].InsertText.Equals(rawToken, StringComparison.OrdinalIgnoreCase) ||
+                 combined[0].MatchText.Equals(prefix, StringComparison.OrdinalIgnoreCase)))
+            {
+                return new List<AutocompleteItem>();
+            }
+
+            return combined;
+        }
+
+        private string ShowFormulaInputWindow(List<AutocompleteItem> autocompleteItems)
         {
             Window win = new Window
             {
@@ -245,49 +528,220 @@ namespace VMS.TPS
                 Width = 760,
                 Height = 460,
                 WindowStartupLocation = WindowStartupLocation.CenterScreen,
-                ResizeMode = ResizeMode.CanResize
+                ResizeMode = ResizeMode.CanResize,
+                Background = Brushes.White,
+                Foreground = Brushes.Black
             };
 
-            Grid grid = new Grid { Margin = new Thickness(12) };
+            Grid grid = new Grid { Margin = new Thickness(12), Background = Brushes.White };
             grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
             grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
-            TextBox tb = new TextBox
-            {
-                Text = string.Empty,
-                AcceptsReturn = true,
-                AcceptsTab = true,
-                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-                HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
-                FontFamily = new FontFamily("Consolas"),
-                FontSize = 13,
-                Padding = new Thickness(6)
-            };
+            TextBox tb = CreateStyledTextBox(string.Empty, fontSize: 13, readOnly: false, padding: 6);
             Grid.SetRow(tb, 0);
             grid.Children.Add(tb);
 
-            Grid bottomBar = new Grid { Margin = new Thickness(0, 10, 0, 0) };
+            // IntelliSense-style autocomplete popup anchored to the caret
+            ListBox acList = new ListBox
+            {
+                FontFamily = new FontFamily("Consolas"),
+                FontSize = 12.5,
+                Background = Brushes.White,
+                Foreground = Brushes.Black,
+                BorderThickness = new Thickness(0),
+                MinWidth = 220,
+                MaxWidth = 380,
+                MaxHeight = 200,
+                Focusable = false,
+                OverridesDefaultStyle = true,
+                Style = new Style(typeof(ListBox)),
+                Template = CreateLightListBoxTemplate(),
+                ItemContainerStyle = CreateLightListBoxItemStyle(),
+                ItemTemplate = CreateLightAutocompleteItemTemplate()
+            };
+
+            Popup acPopup = new Popup
+            {
+                Child = acList,
+                PlacementTarget = tb,
+                Placement = PlacementMode.Relative,
+                StaysOpen = true,
+                AllowsTransparency = false,
+                Focusable = false
+            };
+
+            bool suppressAutocomplete = false;
+            int activeTokenStart = 0;
+
+            Action hideAutocomplete = () => { acPopup.IsOpen = false; };
+
+            Action acceptAutocomplete = () =>
+            {
+                if (!acPopup.IsOpen) return;
+                AutocompleteItem chosen = acList.SelectedItem as AutocompleteItem;
+                if (chosen == null)
+                {
+                    hideAutocomplete();
+                    return;
+                }
+
+                int caret = tb.CaretIndex;
+                int start = Math.Max(0, Math.Min(activeTokenStart, caret));
+                string currentText = tb.Text ?? string.Empty;
+
+                suppressAutocomplete = true;
+                try
+                {
+                    string before = currentText.Substring(0, start);
+                    string after = currentText.Substring(caret);
+                    tb.Text = before + chosen.InsertText + after;
+                    tb.CaretIndex = start + chosen.InsertText.Length;
+                    acPopup.IsOpen = false;
+                }
+                finally
+                {
+                    suppressAutocomplete = false;
+                }
+            };
+
+            Action updateAutocomplete = () =>
+            {
+                if (suppressAutocomplete || autocompleteItems == null || autocompleteItems.Count == 0)
+                {
+                    hideAutocomplete();
+                    return;
+                }
+
+                int caret = tb.CaretIndex;
+                string text = tb.Text ?? string.Empty;
+                if (!TryGetAutocompleteToken(text, caret, out int tokenStart, out string prefix, out bool startsWithQuote))
+                {
+                    hideAutocomplete();
+                    return;
+                }
+
+                string rawToken = text.Substring(tokenStart, caret - tokenStart);
+                List<AutocompleteItem> matches = FilterAutocompleteItems(autocompleteItems, prefix, rawToken, startsWithQuote);
+                if (matches.Count == 0)
+                {
+                    hideAutocomplete();
+                    return;
+                }
+
+                activeTokenStart = tokenStart;
+                acList.ItemsSource = matches;
+                acList.SelectedIndex = 0;
+                acList.ScrollIntoView(matches[0]);
+
+                Rect caretRect = tb.GetRectFromCharacterIndex(caret, false);
+                if (!caretRect.IsEmpty && !double.IsInfinity(caretRect.Left) && !double.IsInfinity(caretRect.Bottom))
+                {
+                    acPopup.HorizontalOffset = caretRect.Left;
+                    acPopup.VerticalOffset = caretRect.Bottom + 2;
+                }
+
+                acPopup.IsOpen = true;
+            };
+
+            tb.TextChanged += (s, e) => updateAutocomplete();
+
+            tb.PreviewKeyDown += (s, e) =>
+            {
+                if (!acPopup.IsOpen) return;
+
+                if (e.Key == Key.Down)
+                {
+                    if (acList.Items.Count > 0)
+                    {
+                        acList.SelectedIndex = (acList.SelectedIndex + 1) % acList.Items.Count;
+                        acList.ScrollIntoView(acList.SelectedItem);
+                    }
+                    e.Handled = true;
+                }
+                else if (e.Key == Key.Up)
+                {
+                    if (acList.Items.Count > 0)
+                    {
+                        acList.SelectedIndex = (acList.SelectedIndex - 1 + acList.Items.Count) % acList.Items.Count;
+                        acList.ScrollIntoView(acList.SelectedItem);
+                    }
+                    e.Handled = true;
+                }
+                else if (e.Key == Key.Tab || e.Key == Key.Enter)
+                {
+                    acceptAutocomplete();
+                    e.Handled = true;
+                }
+                else if (e.Key == Key.Escape)
+                {
+                    hideAutocomplete();
+                    e.Handled = true;
+                }
+                else if (e.Key == Key.Left || e.Key == Key.Right || e.Key == Key.Home || e.Key == Key.End)
+                {
+                    hideAutocomplete();
+                }
+            };
+
+            acList.PreviewMouseLeftButtonDown += (s, e) =>
+            {
+                DependencyObject dep = e.OriginalSource as DependencyObject;
+                while (dep != null && !(dep is ListBoxItem))
+                {
+                    dep = VisualTreeHelper.GetParent(dep);
+                }
+
+                ListBoxItem clickedItem = dep as ListBoxItem;
+                if (clickedItem != null && clickedItem.DataContext is AutocompleteItem)
+                {
+                    acList.SelectedItem = clickedItem.DataContext;
+                    acceptAutocomplete();
+                    e.Handled = true;
+                }
+            };
+
+            tb.LostFocus += (s, e) => hideAutocomplete();
+            win.Deactivated += (s, e) => hideAutocomplete();
+            win.LocationChanged += (s, e) => hideAutocomplete();
+            win.SizeChanged += (s, e) => hideAutocomplete();
+
+            Grid bottomBar = new Grid { Margin = new Thickness(0, 10, 0, 0), Background = Brushes.White };
             bottomBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             bottomBar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             Grid.SetRow(bottomBar, 1);
 
-            Button btnHelp = new Button { Content = "Help", Width = 80, Height = 30, HorizontalAlignment = HorizontalAlignment.Left };
+            Button btnHelp = CreateStyledButton("Help", 80, 30);
+            btnHelp.HorizontalAlignment = HorizontalAlignment.Left;
             Grid.SetColumn(btnHelp, 0);
             bottomBar.Children.Add(btnHelp);
 
             StackPanel btnPanel = new StackPanel
             {
                 Orientation = Orientation.Horizontal,
-                HorizontalAlignment = HorizontalAlignment.Right
+                HorizontalAlignment = HorizontalAlignment.Right,
+                Background = Brushes.White
             };
             Grid.SetColumn(btnPanel, 1);
 
-            Button btnRun = new Button { Content = "Run", Width = 95, Height = 30, Margin = new Thickness(0, 0, 8, 0), IsDefault = false };
-            Button btnCancel = new Button { Content = "Cancel", Width = 95, Height = 30, IsCancel = true };
+            Button btnRun = CreateStyledButton("Run", 95, 30, new Thickness(0, 0, 8, 0));
+            btnRun.IsDefault = false;
+            Button btnCancel = CreateStyledButton("Cancel", 95, 30);
+            btnCancel.IsCancel = true;
 
             Window helpWindow = null;
+            Action closeHelpIfOpen = () =>
+            {
+                if (helpWindow != null)
+                {
+                    Window hw = helpWindow;
+                    helpWindow = null;
+                    try { hw.Close(); } catch { }
+                }
+            };
+
             btnHelp.Click += (s, e) =>
             {
+                hideAutocomplete();
                 if (helpWindow != null)
                 {
                     if (helpWindow.WindowState == WindowState.Minimized)
@@ -302,15 +756,9 @@ namespace VMS.TPS
             };
 
             bool accepted = false;
-            btnRun.Click += (s, e) => { accepted = true; win.Close(); };
-            btnCancel.Click += (s, e) => { accepted = false; win.Close(); };
-            win.Closed += (s, e) =>
-            {
-                if (helpWindow != null)
-                {
-                    try { helpWindow.Close(); } catch { }
-                }
-            };
+            btnRun.Click += (s, e) => { accepted = true; hideAutocomplete(); closeHelpIfOpen(); win.Close(); };
+            btnCancel.Click += (s, e) => { accepted = false; hideAutocomplete(); closeHelpIfOpen(); win.Close(); };
+            win.Closed += (s, e) => { hideAutocomplete(); closeHelpIfOpen(); };
 
             btnPanel.Children.Add(btnRun);
             btnPanel.Children.Add(btnCancel);
@@ -318,7 +766,7 @@ namespace VMS.TPS
             grid.Children.Add(bottomBar);
 
             win.Content = grid;
-            win.Loaded += (s, e) => tb.Focus();
+            win.Loaded += (s, e) => { win.Activate(); tb.Focus(); };
 
             win.ShowDialog();
             return accepted ? tb.Text : null;
@@ -333,37 +781,22 @@ namespace VMS.TPS
                 Height = 520,
                 Owner = owner,
                 WindowStartupLocation = WindowStartupLocation.CenterOwner,
-                ResizeMode = ResizeMode.CanResize
+                ResizeMode = ResizeMode.CanResize,
+                Background = Brushes.White,
+                Foreground = Brushes.Black
             };
 
-            Grid grid = new Grid { Margin = new Thickness(12) };
+            Grid grid = new Grid { Margin = new Thickness(12), Background = Brushes.White };
             grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
             grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
-            TextBox tb = new TextBox
-            {
-                Text = GetHelpText(),
-                IsReadOnly = true,
-                IsReadOnlyCaretVisible = true,
-                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-                HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
-                FontFamily = new FontFamily("Consolas"),
-                FontSize = 12.5,
-                Padding = new Thickness(8),
-                Background = Brushes.WhiteSmoke
-            };
+            TextBox tb = CreateStyledTextBox(GetHelpText(), fontSize: 12.5, readOnly: true, padding: 8);
             Grid.SetRow(tb, 0);
             grid.Children.Add(tb);
 
-            Button btnClose = new Button
-            {
-                Content = "Close",
-                Width = 90,
-                Height = 28,
-                HorizontalAlignment = HorizontalAlignment.Right,
-                Margin = new Thickness(0, 10, 0, 0),
-                IsCancel = true
-            };
+            Button btnClose = CreateStyledButton("Close", 90, 28, new Thickness(0, 10, 0, 0));
+            btnClose.HorizontalAlignment = HorizontalAlignment.Right;
+            btnClose.IsCancel = true;
             btnClose.Click += (s, e) => helpWin.Close();
             Grid.SetRow(btnClose, 1);
             grid.Children.Add(btnClose);
@@ -400,9 +833,8 @@ Built-in Commands:
                 isodose
                 isodose(105%)
                 isodose(50%, 95%, 100%, 105%)
-                isodose(3200cGy)
+                D3200cGy = isodose(3200cGy)
                 isodose(25.45Gy) [Color=Red, High_Resolution=true]
-                dose_100%abc = isodose
                 Hotspot = isodose(105%) & PTV
 
   CI            Conformal index structures (DXXXXcGyn, NS_HDSpilln, NS_CSn)
@@ -458,41 +890,29 @@ Disclaimer:
                 Width = 740,
                 Height = 460,
                 WindowStartupLocation = WindowStartupLocation.CenterScreen,
-                ResizeMode = ResizeMode.CanResize
+                ResizeMode = ResizeMode.CanResize,
+                Background = Brushes.White,
+                Foreground = Brushes.Black
             };
 
-            Grid grid = new Grid { Margin = new Thickness(12) };
+            Grid grid = new Grid { Margin = new Thickness(12), Background = Brushes.White };
             grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
             grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
-            TextBox tb = new TextBox
-            {
-                Text = sb.ToString(),
-                IsReadOnly = true,
-                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-                HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
-                FontFamily = new FontFamily("Consolas"),
-                FontSize = 12,
-                Padding = new Thickness(6)
-            };
+            TextBox tb = CreateStyledTextBox(sb.ToString(), fontSize: 12, readOnly: true, padding: 6);
             Grid.SetRow(tb, 0);
             grid.Children.Add(tb);
 
-            Button btnOk = new Button
-            {
-                Content = "OK",
-                Width = 90,
-                Height = 28,
-                HorizontalAlignment = HorizontalAlignment.Right,
-                Margin = new Thickness(0, 10, 0, 0),
-                IsDefault = true,
-                IsCancel = true
-            };
+            Button btnOk = CreateStyledButton("OK", 90, 28, new Thickness(0, 10, 0, 0));
+            btnOk.HorizontalAlignment = HorizontalAlignment.Right;
+            btnOk.IsDefault = true;
+            btnOk.IsCancel = true;
             btnOk.Click += (s, e) => win.Close();
             Grid.SetRow(btnOk, 1);
             grid.Children.Add(btnOk);
 
             win.Content = grid;
+            win.Loaded += (s, e) => { win.Activate(); btnOk.Focus(); };
             win.ShowDialog();
         }
 
@@ -873,9 +1293,14 @@ Disclaimer:
             StructureOptions explicitOptions = null)
         {
             PlanSetup plan = context.PlanSetup;
-            if (plan == null || plan.Dose == null)
+            if (plan == null)
             {
-                report.Failed.Add($"[{stmt}] -> Error: No open plan with a calculated dose (context.PlanSetup with Dose != null) was found.");
+                report.Failed.Add($"[{stmt}] -> Error: No open plan was found. The 'isodose' command requires an open plan with a calculated dose.");
+                return;
+            }
+            if (plan.Dose == null)
+            {
+                report.Failed.Add($"[{stmt}] -> Error: Active plan '{plan.Id}' has no calculated dose. The 'isodose' command requires a plan with a calculated dose.");
                 return;
             }
 
@@ -1125,9 +1550,14 @@ Disclaimer:
         {
             // 1. Verify an open plan with a calculated dose exists
             PlanSetup plan = context.PlanSetup;
-            if (plan == null || plan.Dose == null)
+            if (plan == null)
             {
-                report.Failed.Add($"[{stmt}] -> Error: No open plan with a calculated dose (context.PlanSetup with Dose != null) was found.");
+                report.Failed.Add($"[{stmt}] -> Error: No open plan was found. The 'CI' command requires an open plan with a calculated dose.");
+                return;
+            }
+            if (plan.Dose == null)
+            {
+                report.Failed.Add($"[{stmt}] -> Error: Active plan '{plan.Id}' has no calculated dose. The 'CI' command requires a plan with a calculated dose.");
                 return;
             }
 
@@ -1478,9 +1908,28 @@ Disclaimer:
             {
                 tempSkinRing.SegmentVolume = body.Margin(5.0).Sub(body.Margin(-3.0));
 
+                ImageGeometry geom = new ImageGeometry(image);
                 int xSize = image.XSize;
                 int ySize = image.YSize;
                 int[,] voxelBuffer = new int[xSize, ySize];
+                bool[,] mask = new bool[xSize, ySize];
+
+                // Cache linear voxel -> HU mapping once (avoids millions of ESAPI interop calls inside pixel loop)
+                double hu0 = image.VoxelToDisplayValue(0);
+                double hu1000 = image.VoxelToDisplayValue(1000);
+                double hu2000 = image.VoxelToDisplayValue(2000);
+                double huSlope = (hu1000 - hu0) / 1000.0;
+                bool isLinearHu = Math.Abs((hu2000 - hu1000) - (hu1000 - hu0)) < 1e-4 && Math.Abs(huSlope) > 1e-9;
+                int rawMin = int.MinValue;
+                int rawMax = int.MaxValue;
+                if (isLinearHu)
+                {
+                    double r1 = (900.0 - hu0) / huSlope;
+                    double r2 = (30000.0 - hu0) / huSlope;
+                    rawMin = (int)Math.Ceiling(Math.Min(r1, r2) - 1e-6);
+                    rawMax = (int)Math.Floor(Math.Max(r1, r2) + 1e-6);
+                }
+                Dictionary<int, double> huCache = isLinearHu ? null : new Dictionary<int, double>();
 
                 foreach (int z in brainSlices)
                 {
@@ -1488,6 +1937,7 @@ Disclaimer:
                     if (ringContours == null || ringContours.Length == 0) continue;
 
                     List<Point[]> pixelPolys = new List<Point[]>();
+                    List<Rect> polyBounds = new List<Rect>();
                     double minPx = double.MaxValue, maxPx = double.MinValue;
                     double minPy = double.MaxValue, maxPy = double.MinValue;
 
@@ -1495,16 +1945,23 @@ Disclaimer:
                     {
                         if (contour == null || contour.Length < 3) continue;
                         Point[] pts = new Point[contour.Length];
+                        double pMinX = double.MaxValue, pMaxX = double.MinValue;
+                        double pMinY = double.MaxValue, pMaxY = double.MinValue;
                         for (int i = 0; i < contour.Length; i++)
                         {
-                            Point p = DicomToPixel(image, contour[i]);
+                            Point p = DicomToPixel(geom, contour[i]);
                             pts[i] = p;
-                            if (p.X < minPx) minPx = p.X;
-                            if (p.X > maxPx) maxPx = p.X;
-                            if (p.Y < minPy) minPy = p.Y;
-                            if (p.Y > maxPy) maxPy = p.Y;
+                            if (p.X < pMinX) pMinX = p.X;
+                            if (p.X > pMaxX) pMaxX = p.X;
+                            if (p.Y < pMinY) pMinY = p.Y;
+                            if (p.Y > pMaxY) pMaxY = p.Y;
                         }
+                        if (pMinX < minPx) minPx = pMinX;
+                        if (pMaxX > maxPx) maxPx = pMaxX;
+                        if (pMinY < minPy) minPy = pMinY;
+                        if (pMaxY > maxPy) maxPy = pMaxY;
                         pixelPolys.Add(pts);
+                        polyBounds.Add(new Rect(pMinX, pMinY, Math.Max(0, pMaxX - pMinX), Math.Max(0, pMaxY - pMinY)));
                     }
 
                     if (pixelPolys.Count == 0) continue;
@@ -1516,21 +1973,32 @@ Disclaimer:
 
                     image.GetVoxels(z, voxelBuffer);
 
-                    bool[,] mask = new bool[xSize, ySize];
                     bool anyHit = false;
-
                     for (int x = xMin; x <= xMax; x++)
                     {
                         for (int y = yMin; y <= yMax; y++)
                         {
-                            double hu = image.VoxelToDisplayValue(voxelBuffer[x, y]);
-                            if (hu >= 900.0 && hu <= 30000.0)
+                            mask[x, y] = false;
+                            int raw = voxelBuffer[x, y];
+                            bool inHuRange;
+                            if (isLinearHu)
                             {
-                                if (IsPointInsidePolygonsEvenOdd(x, y, pixelPolys))
+                                inHuRange = (raw >= rawMin && raw <= rawMax);
+                            }
+                            else
+                            {
+                                if (!huCache.TryGetValue(raw, out double hu))
                                 {
-                                    mask[x, y] = true;
-                                    anyHit = true;
+                                    hu = image.VoxelToDisplayValue(raw);
+                                    huCache[raw] = hu;
                                 }
+                                inHuRange = (hu >= 900.0 && hu <= 30000.0);
+                            }
+
+                            if (inHuRange && IsPointInsidePolygonsEvenOdd(x, y, pixelPolys, polyBounds))
+                            {
+                                mask[x, y] = true;
+                                anyHit = true;
                             }
                         }
                     }
@@ -1541,7 +2009,7 @@ Disclaimer:
                     bool[,] filteredMask = FilterSmallComponents(mask, xMin, xMax, yMin, yMax, minPixels: 2, out bool hasFiltered);
                     if (!hasFiltered) continue;
 
-                    List<TracedPolygon> slicePolys = TraceMaskPolygons(image, filteredMask, xMin, xMax, yMin, yMax, z);
+                    List<TracedPolygon> slicePolys = TraceMaskPolygons(geom, filteredMask, xMin, xMax, yMin, yMax, z);
                     if (slicePolys.Count > 0)
                     {
                         wirePolygonsBySlice[z] = slicePolys;
@@ -2090,7 +2558,10 @@ Disclaimer:
         {
             if (image == null || src == null || dst == null) return;
 
-            for (int z = 0; z < image.ZSize; z++)
+            ImageGeometry geom = new ImageGeometry(image);
+            int zSize = image.ZSize;
+
+            for (int z = 0; z < zSize; z++)
             {
                 VVector[][] contours = src.GetContoursOnImagePlane(z);
                 if (contours == null || contours.Length == 0) continue;
@@ -2106,7 +2577,7 @@ Disclaimer:
                     Point[] pts = new Point[c.Length];
                     for (int i = 0; i < c.Length; i++)
                     {
-                        pts[i] = DicomToPixel(image, c[i]);
+                        pts[i] = DicomToPixel(geom, c[i]);
                     }
                     pixelPolys.Add(pts);
                 }
@@ -2393,22 +2864,46 @@ Disclaimer:
         // =========================================================================
         // 9. Wire Voxel Geometry, Connected-Component Filter & Polygon Tracing
         // =========================================================================
-        private Point DicomToPixel(Image image, VVector p)
+        private struct ImageGeometry
         {
-            double dx = p.x - image.Origin.x;
-            double dy = p.y - image.Origin.y;
-            double dz = p.z - image.Origin.z;
+            public readonly double OriginX, OriginY, OriginZ;
+            public readonly double XDirX, XDirY, XDirZ;
+            public readonly double YDirX, YDirY, YDirZ;
+            public readonly double ZDirX, ZDirY, ZDirZ;
+            public readonly double XRes, YRes, ZRes;
 
-            double px = (dx * image.XDirection.x + dy * image.XDirection.y + dz * image.XDirection.z) / image.XRes;
-            double py = (dx * image.YDirection.x + dy * image.YDirection.y + dz * image.YDirection.z) / image.YRes;
+            public ImageGeometry(Image image)
+            {
+                VVector o = image.Origin;
+                VVector xd = image.XDirection;
+                VVector yd = image.YDirection;
+                VVector zd = image.ZDirection;
+                OriginX = o.x; OriginY = o.y; OriginZ = o.z;
+                XDirX = xd.x; XDirY = xd.y; XDirZ = xd.z;
+                YDirX = yd.x; YDirY = yd.y; YDirZ = yd.z;
+                ZDirX = zd.x; ZDirY = zd.y; ZDirZ = zd.z;
+                XRes = image.XRes;
+                YRes = image.YRes;
+                ZRes = image.ZRes;
+            }
+        }
+
+        private Point DicomToPixel(ImageGeometry g, VVector p)
+        {
+            double dx = p.x - g.OriginX;
+            double dy = p.y - g.OriginY;
+            double dz = p.z - g.OriginZ;
+
+            double px = (dx * g.XDirX + dy * g.XDirY + dz * g.XDirZ) / g.XRes;
+            double py = (dx * g.YDirX + dy * g.YDirY + dz * g.YDirZ) / g.YRes;
             return new Point(px, py);
         }
 
-        private VVector PixelToDicom(Image image, double px, double py, int z)
+        private VVector PixelToDicom(ImageGeometry g, double px, double py, int z)
         {
-            double x = image.Origin.x + px * image.XRes * image.XDirection.x + py * image.YRes * image.YDirection.x + z * image.ZRes * image.ZDirection.x;
-            double y = image.Origin.y + px * image.XRes * image.XDirection.y + py * image.YRes * image.YDirection.y + z * image.ZRes * image.ZDirection.y;
-            double zv = image.Origin.z + px * image.XRes * image.XDirection.z + py * image.YRes * image.YDirection.z + z * image.ZRes * image.ZDirection.z;
+            double x = g.OriginX + px * g.XRes * g.XDirX + py * g.YRes * g.YDirX + z * g.ZRes * g.ZDirX;
+            double y = g.OriginY + px * g.XRes * g.XDirY + py * g.YRes * g.YDirY + z * g.ZRes * g.ZDirY;
+            double zv = g.OriginZ + px * g.XRes * g.XDirZ + py * g.YRes * g.YDirZ + z * g.ZRes * g.ZDirZ;
             return new VVector(x, y, zv);
         }
 
@@ -2428,12 +2923,14 @@ Disclaimer:
             return inside;
         }
 
-        private bool IsPointInsidePolygonsEvenOdd(double x, double y, List<Point[]> polygons)
+        private bool IsPointInsidePolygonsEvenOdd(double x, double y, List<Point[]> polygons, List<Rect> bounds)
         {
             bool inside = false;
-            foreach (Point[] poly in polygons)
+            for (int i = 0; i < polygons.Count; i++)
             {
-                if (IsPointInsideSinglePolygon(x, y, poly)) inside = !inside;
+                Rect b = bounds[i];
+                if (x < b.Left || x > b.Right || y < b.Top || y > b.Bottom) continue;
+                if (IsPointInsideSinglePolygon(x, y, polygons[i])) inside = !inside;
             }
             return inside;
         }
@@ -2493,7 +2990,7 @@ Disclaimer:
             return filtered;
         }
 
-        private List<TracedPolygon> TraceMaskPolygons(Image image, bool[,] mask, int xMin, int xMax, int yMin, int yMax, int z)
+        private List<TracedPolygon> TraceMaskPolygons(ImageGeometry geom, bool[,] mask, int xMin, int xMax, int yMin, int yMax, int z)
         {
             int xSize = mask.GetLength(0);
             int ySize = mask.GetLength(1);
@@ -2564,7 +3061,7 @@ Disclaimer:
                     VVector[] dicomPts = new VVector[simplified.Count];
                     for (int i = 0; i < simplified.Count; i++)
                     {
-                        dicomPts[i] = PixelToDicom(image, simplified[i].Item1 * 0.5, simplified[i].Item2 * 0.5, z);
+                        dicomPts[i] = PixelToDicom(geom, simplified[i].Item1 * 0.5, simplified[i].Item2 * 0.5, z);
                     }
 
                     polygons.Add(new TracedPolygon
@@ -3146,6 +3643,14 @@ Disclaimer:
             public DoseValue.DoseUnit Unit;
             public string DisplayLabel;
             public string BaseStructureId;
+        }
+
+        internal class AutocompleteItem
+        {
+            public string MatchText { get; set; }
+            public string InsertText { get; set; }
+            public string DisplayText { get; set; }
+            public override string ToString() => DisplayText;
         }
 
         private class TracedPolygon
