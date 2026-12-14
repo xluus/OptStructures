@@ -10,18 +10,18 @@ A writeable C# / WPF binary plug-in (`Script.cs`) for **Varian ARIA v18.1 / Ecli
 
 ## 2. User Interface
 1. **Formula Input Popup (`ShowFormulaInputWindow`):**
-   - Minimal WPF window: blank multi-line `TextBox` + **Run** / **Cancel** buttons.
+   - Minimal WPF window: blank multi-line `TextBox`, **Help** button (bottom-left corner), and **Run** / **Cancel** buttons (bottom-right).
    - Supports `#` and `//` comments and `;` statement separators.
-   - Syntax guide and examples are kept in C# comments (not pre-filled in the `TextBox`).
-2. **Existing Structure Conflict Dialog (`AskExistingStructureConflict`):**
-   - Triggered when a target structure already exists (for formulas, `srs_wire` outputs, and `autocropptv`).
-   - 4 buttons: **Replace This**, **Replace All**, **Skip This**, **Skip All**.
+   - Clicking **Help** opens a modeless, read-only, selectable/copyable **Usage & Examples** window (`CreateHelpWindow`) so users can copy examples directly into the input box.
+2. **Existing Structure Behavior:**
+   - **Formulas, `srs_wire`, and `autocrop`:** Replace existing structures directly without a prompt dialog.
    - If replacing an existing **high-res** structure with a **standard-res** result (or changing `DicomType`), delete and recreate it when editable.
+   - **`isodose` (standalone) and `CI`:** Preserve existing structures by auto-incrementing their index suffix.
 3. **Summary Window (`ShowSummaryWindow`):**
    - Read-only scrollable report listing:
      - Successfully Created / Updated Structures (with type, resolution, color, volume/empty warning)
-     - Notices
-     - Skipped Structures
+     - Notices (shown when non-empty)
+     - Skipped Structures (shown when non-empty)
      - Failed / Could Not Be Created
 
 ---
@@ -74,7 +74,7 @@ No inputs. Performs three actions:
 3. **`BODY` update:**
    - `BODY = BODY - NS_Wires` while keeping `BODY` at standard resolution (using a temporary standard-res wire copy).
 
-### 4.2 `autocropptv(dose_gradient = 2)`
+### 4.2 `autocrop(dose_gradient = 2)`
 - Validates `dose_gradient` in `0` (4%), `1` (6%), or `2` (8%, default); otherwise logs error.
 - Finds all non-empty `DicomType == "PTV"` structures; extracts dose in cGy from `PTVXXXX_Site` or `PTV_XXXX`.
 - Ignores PTV-type structures without a dose number (e.g., `PTV_All`) and logs a notice.
@@ -96,15 +96,33 @@ No inputs. Performs three actions:
   - `NS_HDSpilln = DXXXXcGyn - PTV` (`CONTROL`, `High_Resolution=true`, random color)
   - `NS_CSn = PTV - DXXXXcGyn` (`CONTROL`, `High_Resolution=true`, random color)
 
-### 4.4 `HI(HS = 110%, CS = 95%)` *(Planned / Not Yet Implemented)*
+### 4.4 `isodose`
+- Requires an open plan with calculated dose (`context.PlanSetup != null && context.PlanSetup.Dose != null`); otherwise logs error.
+- **Syntax:**
+  - Standalone: `isodose` (defaults to `100%`)
+  - Positional or named (`dose=`, `level=`): `isodose(100%)`, `isodose(3200cGy)`, `isodose(dose = 109%)`, `isodose(25.45Gy)`
+  - Multi-level comma-separated: `isodose(50%, 95%, 100%, 105%)`, `isodose(30Gy, 2000cGy)`
+  - Explicit target assignment: `dose_100%abc = isodose`, `MyDose = isodose(30Gy) [Color=Red, High_Resolution=true]` (creates or directly replaces the specified structure ID; accepts a single dose level)
+  - Compound formula operand: `Hotspot = isodose(105%) & PTV`, `Spill = dose_100%abc - PTV` (`%` is supported in unquoted structure IDs)
+  - Optional trailing options: `[Code=..., Type=..., Color=..., High_Resolution=...]`
+- **Dose evaluation:**
+  - Relative (`%`): uses Eclipse native relative dose (`DoseValuePresentation.Relative`) with `DoseValue(val, DoseUnit.Percent)`.
+  - Absolute (`cGy`, `Gy`): uses `DoseValuePresentation.Absolute`, matching `plan.Dose.DoseMax3D.Unit`.
+  - Restores original `plan.DoseValuePresentation` in `finally`.
+- **Defaults:** `Type=CONTROL`, `Code=Control Region`, `Color=random`, `High_Resolution=false`. (If `High_Resolution=true` is requested, converts after `ConvertDoseLevelToStructure`.)
+- **Output naming & collision handling:**
+  - Standalone calls name relative levels `D<pct>%` (e.g., `D100%`) and normalize absolute levels (`cGy` or `Gy`) to `D<cGy>cGy` (e.g., `D3200cGy`, `D2500cGy`), capped to 16 characters, auto-incrementing on collision (`D100%` → `D100%1` → `D100%2`, `D2500cGy` → `D2500cGy1`, etc.).
+  - Assigned calls (`NewID = isodose(...)`) create or directly replace `NewID` without prompting.
+
+### 4.5 `HI(HS = 110%, CS = 95%)` *(Planned / Not Yet Implemented)*
 - Currently recognized by the parser and logged as a notice (`not yet implemented`).
 - Next feature to design and implement with Copilot Agent Mode.
 
 ---
 
 ## 5. Current Status & Suggested Next Steps
-- **Completed:** `Script.cs` (`v1.2.0.0`) implements the full formula engine, `srs_wire`, `autocropptv`, `CI`, blank popup UI, 4-button conflict dialog, and summary window.
+- **Completed:** `CreateStructures.cs` (`v1.2.0.0`) implements the full formula engine, `srs_wire`, `autocrop`, `CI`, `isodose`, blank popup UI with copyable Help window, direct replacement for formulas/`srs_wire`/`autocrop`, and summary window.
 - **Next Tasks:**
-  1. Compile `Script.cs` in Visual Studio Community (Windows) against ARIA 18.1 DLLs and verify 0 build errors.
-  2. Test `CI`, `srs_wire`, `autocropptv`, and `[High_Resolution=false]` on a test patient in Eclipse.
+  1. Compile `CreateStructures.cs` in Visual Studio Community (Windows) against ARIA 18.1 DLLs and verify 0 build errors.
+  2. Test `isodose`, `CI`, `srs_wire`, `autocrop`, and `[High_Resolution=false]` on a test patient in Eclipse.
   3. Design and implement the `HI(HS = 110%, CS = 95%)` command (use `/plan` in Copilot Chat first).

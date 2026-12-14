@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Windows;
@@ -15,10 +16,18 @@ using Image = VMS.TPS.Common.Model.API.Image;
 // ==============================================================================
 // ESAPI Structure Formula Generator (ARIA 18.1 / ESAPI 18.0)
 // ==============================================================================
-// <copyright file="CreateStructures.cs" company="University of Miami SCCC">
-//     Copyright (c) 2026 Xueyan Lu. All rights reserved.
+// <copyright file="CreateStructures.cs">
+//     Copyright © 2026 Xueyan Lu (MIT License)
 // </copyright>
 // <author>Xueyan Lu</author>
+//
+// DISCLAIMER:
+//   This script is provided "AS IS", without warranty of any kind, express or implied.
+//   It is not a cleared or certified medical device. Anyone who uses, modifies, or deploys
+//   this code assumes full responsibility for verifying all generated structures, contours,
+//   and outputs before any clinical use. The author assumes no responsibility or liability
+//   for any errors, omissions, data loss, or clinical consequences resulting from the use
+//   of this code.
 // Syntax:
 //   NewStructureID = Expression [Code=..., Type=..., Color=..., High_Resolution=...]
 //
@@ -56,7 +65,7 @@ using Image = VMS.TPS.Common.Model.API.Image;
 //     inside skin ring BODY+5mm - BODY-3mm on Brain slices), Body_Identify = BODY + NS_Wires
 //     [Type=Organ, Color=Brown, High_Resolution=true], and updates BODY = BODY - NS_Wires [High_Resolution=false].
 //
-//   autocropptv(dose_gradient = 2)
+//   autocrop(dose_gradient = 2)
 //     dose_gradient levels: 0 = 4%, 1 = 6%, 2 = 8% (default: 2). Reads dose from PTVXXXX_Site or PTV_XXXX (DicomType == PTV),
 //     unions same-dose PTVs, and crops each lower level from all higher levels:
 //       margin = (HighDose - LowDose) / (HighDose * gradient)
@@ -74,20 +83,44 @@ using Image = VMS.TPS.Common.Model.API.Image;
 //       NS_CSn      = PTV - DXXXXcGyn [High_Resolution=true]
 //     If only one PTV exists, PTV can be omitted; otherwise exact PTV name is required.
 //     If Dose is omitted, extracts dose strictly from PTVXXXX_Site or PTV_XXXX (cGy).
+//
+//   isodose
+//   isodose(100%)
+//   isodose(50%, 95%, 100%, 105%)
+//   isodose(3200cGy)
+//   isodose(25.45Gy) [Type=CONTROL, Color=Red, High_Resolution=false]
+//   dose_100%abc = isodose
+//   MyHotspot = isodose(105%) [Color=Red, High_Resolution=true]
+//   Hotspot = isodose(105%) & PTV
+//     Requires an open plan with calculated dose (context.PlanSetup with Dose != null).
+//     Defaults to 100% when called with no arguments.
+//     Accepts relative dose (%) via Eclipse native relative presentation (DoseValuePresentation.Relative)
+//     or absolute dose (cGy / Gy) via DoseValuePresentation.Absolute.
+//     Supports positional values, optional 'dose=' or 'level=' keys, multiple comma-separated levels,
+//     and optional trailing [Code=..., Type=..., Color=..., High_Resolution=...] options.
+//     Defaults: [Code=Control Region, Type=CONTROL, Color=random, High_Resolution=false].
+//     When standalone, output IDs are D<pct>% for relative (e.g., D100%) and D<cGy>cGy for absolute
+//     (e.g., D3200cGy, D2500cGy), auto-incrementing on collision (D100% -> D100%1 -> D100%2 ...).
+//     When assigned to a target ID (e.g., dose_100%abc = isodose), creates/replaces that exact ID.
+//     Can also be used inside compound formulas (e.g., Hotspot = isodose(105%) & PTV).
+//
+// Existing Structures Policy:
+//   Formulas, srs_wire, and autocrop replace existing structures directly without prompting.
+//   CI and standalone isodose preserve existing structures by auto-incrementing their index.
 // ==============================================================================
 
 
 [assembly: AssemblyTitle("CreateStructures")]
-[assembly: AssemblyDescription("ESAPI Structure Formula Generator ")]
+[assembly: AssemblyDescription("ESAPI Structure Formula Generator")]
 [assembly: AssemblyConfiguration("")]
-[assembly: AssemblyCompany("University of Miami SCCC")]
-[assembly: AssemblyProduct("Ethos Adaptive Template xml files")]
-// [assembly: AssemblyCopyright("Copyright © 2026 Xueyan Lu (MIT License)")]
-[assembly: AssemblyCopyright("Copyright © 2026 Xueyan Lu")]
+[assembly: AssemblyCompany("")]
+[assembly: AssemblyProduct("CreateStructures")]
+[assembly: AssemblyCopyright("Copyright © 2026 Xueyan Lu (MIT License)")]
 [assembly: AssemblyVersion("1.2.0.0")]
 [assembly: AssemblyFileVersion("1.2.0.0")]
 [assembly: AssemblyInformationalVersion("1.2")]
 [assembly: ESAPIScript(IsWriteable = true)]
+[assembly: InternalsVisibleTo("CreateStructures.Tests")]
 
 namespace VMS.TPS
 {
@@ -124,9 +157,6 @@ namespace VMS.TPS
 
         private readonly Random _rng = new Random();
 
-        private enum ConflictResolution { ReplaceThis, ReplaceAll, SkipThis, SkipAll }
-        private enum ConflictPolicy { Ask, ReplaceAll, SkipAll }
-
         public void Execute(ScriptContext context)
         {
             if (context.Patient == null || context.StructureSet == null)
@@ -161,7 +191,6 @@ namespace VMS.TPS
             context.Patient.BeginModifications();
 
             ExecutionReport report = new ExecutionReport();
-            ConflictPolicy conflictPolicy = ConflictPolicy.Ask;
 
             foreach (string rawStatement in statements)
             {
@@ -172,11 +201,15 @@ namespace VMS.TPS
                 {
                     if (IsSrsWireCommand(stmt))
                     {
-                        ExecuteSrsWire(context, ref conflictPolicy, report);
+                        ExecuteSrsWire(context, report);
                     }
-                    else if (IsAutoCropPtvCommand(stmt))
+                    else if (IsAutoCropCommand(stmt))
                     {
-                        ExecuteAutoCropPtv(context, stmt, ref conflictPolicy, report);
+                        ExecuteAutoCrop(context, stmt, report);
+                    }
+                    else if (IsIsodoseCommand(stmt))
+                    {
+                        ExecuteIsodoseCommand(context, stmt, report);
                     }
                     else if (IsCiCommand(stmt))
                     {
@@ -188,7 +221,7 @@ namespace VMS.TPS
                     }
                     else
                     {
-                        ExecuteFormulaStatement(context, stmt, ref conflictPolicy, report);
+                        ExecuteFormulaStatement(context, stmt, report);
                     }
                 }
                 catch (Exception ex)
@@ -202,7 +235,7 @@ namespace VMS.TPS
         }
 
         // =========================================================================
-        // 1. UI Windows (Blank Minimal Input Popup, Conflict Prompt, Summary Window)
+        // 1. UI Windows (Blank Minimal Input Popup, Help Window, Summary Window)
         // =========================================================================
         private string ShowFormulaInputWindow()
         {
@@ -233,24 +266,56 @@ namespace VMS.TPS
             Grid.SetRow(tb, 0);
             grid.Children.Add(tb);
 
+            Grid bottomBar = new Grid { Margin = new Thickness(0, 10, 0, 0) };
+            bottomBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            bottomBar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            Grid.SetRow(bottomBar, 1);
+
+            Button btnHelp = new Button { Content = "Help", Width = 80, Height = 30, HorizontalAlignment = HorizontalAlignment.Left };
+            Grid.SetColumn(btnHelp, 0);
+            bottomBar.Children.Add(btnHelp);
+
             StackPanel btnPanel = new StackPanel
             {
                 Orientation = Orientation.Horizontal,
-                HorizontalAlignment = HorizontalAlignment.Right,
-                Margin = new Thickness(0, 10, 0, 0)
+                HorizontalAlignment = HorizontalAlignment.Right
             };
-            Grid.SetRow(btnPanel, 1);
+            Grid.SetColumn(btnPanel, 1);
 
             Button btnRun = new Button { Content = "Run", Width = 95, Height = 30, Margin = new Thickness(0, 0, 8, 0), IsDefault = false };
             Button btnCancel = new Button { Content = "Cancel", Width = 95, Height = 30, IsCancel = true };
 
+            Window helpWindow = null;
+            btnHelp.Click += (s, e) =>
+            {
+                if (helpWindow != null)
+                {
+                    if (helpWindow.WindowState == WindowState.Minimized)
+                        helpWindow.WindowState = WindowState.Normal;
+                    helpWindow.Activate();
+                    return;
+                }
+
+                helpWindow = CreateHelpWindow(win);
+                helpWindow.Closed += (hs, he) => { helpWindow = null; };
+                helpWindow.Show();
+            };
+
             bool accepted = false;
             btnRun.Click += (s, e) => { accepted = true; win.Close(); };
             btnCancel.Click += (s, e) => { accepted = false; win.Close(); };
+            win.Closed += (s, e) =>
+            {
+                if (helpWindow != null)
+                {
+                    try { helpWindow.Close(); } catch { }
+                }
+            };
 
             btnPanel.Children.Add(btnRun);
             btnPanel.Children.Add(btnCancel);
-            grid.Children.Add(btnPanel);
+            bottomBar.Children.Add(btnPanel);
+            grid.Children.Add(bottomBar);
 
             win.Content = grid;
             win.Loaded += (s, e) => tb.Focus();
@@ -259,60 +324,97 @@ namespace VMS.TPS
             return accepted ? tb.Text : null;
         }
 
-        private ConflictResolution AskExistingStructureConflict(string structureId)
+        private Window CreateHelpWindow(Window owner)
         {
-            ConflictResolution result = ConflictResolution.SkipThis;
-
-            Window win = new Window
+            Window helpWin = new Window
             {
-                Title = "Existing Structure Warning",
-                Width = 490,
-                Height = 185,
-                WindowStartupLocation = WindowStartupLocation.CenterScreen,
-                ResizeMode = ResizeMode.NoResize
+                Title = "Usage & Examples",
+                Width = 720,
+                Height = 520,
+                Owner = owner,
+                WindowStartupLocation = WindowStartupLocation.CenterOwner,
+                ResizeMode = ResizeMode.CanResize
             };
 
-            Grid grid = new Grid { Margin = new Thickness(14) };
+            Grid grid = new Grid { Margin = new Thickness(12) };
             grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
             grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
-            TextBlock msg = new TextBlock
+            TextBox tb = new TextBox
             {
-                Text = $"Structure '{structureId}' already exists in the current Structure Set.\n\nDo you want to replace it or skip it?",
-                TextWrapping = TextWrapping.Wrap,
-                FontSize = 13,
-                VerticalAlignment = VerticalAlignment.Center
+                Text = GetHelpText(),
+                IsReadOnly = true,
+                IsReadOnlyCaretVisible = true,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+                FontFamily = new FontFamily("Consolas"),
+                FontSize = 12.5,
+                Padding = new Thickness(8),
+                Background = Brushes.WhiteSmoke
             };
-            Grid.SetRow(msg, 0);
-            grid.Children.Add(msg);
+            Grid.SetRow(tb, 0);
+            grid.Children.Add(tb);
 
-            StackPanel btnPanel = new StackPanel
+            Button btnClose = new Button
             {
-                Orientation = Orientation.Horizontal,
+                Content = "Close",
+                Width = 90,
+                Height = 28,
                 HorizontalAlignment = HorizontalAlignment.Right,
-                Margin = new Thickness(0, 12, 0, 0)
+                Margin = new Thickness(0, 10, 0, 0),
+                IsCancel = true
             };
-            Grid.SetRow(btnPanel, 1);
+            btnClose.Click += (s, e) => helpWin.Close();
+            Grid.SetRow(btnClose, 1);
+            grid.Children.Add(btnClose);
 
-            Button bReplaceThis = new Button { Content = "Replace This", Width = 100, Height = 28, Margin = new Thickness(0, 0, 6, 0) };
-            Button bReplaceAll = new Button { Content = "Replace All", Width = 95, Height = 28, Margin = new Thickness(0, 0, 6, 0) };
-            Button bSkipThis = new Button { Content = "Skip This", Width = 90, Height = 28, Margin = new Thickness(0, 0, 6, 0) };
-            Button bSkipAll = new Button { Content = "Skip All", Width = 85, Height = 28 };
+            helpWin.Content = grid;
+            return helpWin;
+        }
 
-            bReplaceThis.Click += (s, e) => { result = ConflictResolution.ReplaceThis; win.Close(); };
-            bReplaceAll.Click += (s, e) => { result = ConflictResolution.ReplaceAll; win.Close(); };
-            bSkipThis.Click += (s, e) => { result = ConflictResolution.SkipThis; win.Close(); };
-            bSkipAll.Click += (s, e) => { result = ConflictResolution.SkipAll; win.Close(); };
+        private string GetHelpText()
+        {
+            return
+@"Syntax:
+  NewID = Expression [Code=..., Type=..., Color=..., High_Resolution=...]
+  (Use # or // for comments; ; separates statements on one line)
 
-            btnPanel.Children.Add(bReplaceThis);
-            btnPanel.Children.Add(bReplaceAll);
-            btnPanel.Children.Add(bSkipThis);
-            btnPanel.Children.Add(bSkipAll);
-            grid.Children.Add(btnPanel);
+Operators & Functions:
+  Union:       PTV_All = PTV1 + PTV2
+  Subtract:    optOAR = OAR - (PTV + 0.5cm)
+  Intersect:   Hot = D105% & PTV
+  Margin:      PTV = CTV + 5mm
+               CTV_in = CTV - 3mm
+               PTV = Margin(CTV, 5mm)
+  Asymmetric:  PTV = AsymMargin(CTV, Outer, L=5mm, R=5mm, A=7mm, P=3mm, S=5mm, I=5mm)
+               CTV_crop = AsymMargin(CTV, Inner, P=3mm)
+  Ring:        NS_Ring = Ring(PTV, 0.5cm, 2cm) & BODY
+  Wildcards:   PTV_All = PTV*     (also GTV*, CTV*, ITV*)
 
-            win.Content = grid;
-            win.ShowDialog();
-            return result;
+Options (defaults: Code=Control Region, Type=CONTROL, Color=random):
+  NS_Ring = Ring(PTV, 0.5cm, 2cm) [Code=Ring, Type=CONTROL, Color=Magenta, High_Resolution=false]
+  optOAR = OAR - (PTV + 5mm) [Type=Avoidance]
+
+Built-in Commands:
+  isodose       Convert plan isodose to structure (default: 100%)
+                isodose
+                isodose(105%)
+                isodose(50%, 95%, 100%, 105%)
+                isodose(3200cGy)
+                isodose(25.45Gy) [Color=Red, High_Resolution=true]
+                dose_100%abc = isodose
+                Hotspot = isodose(105%) & PTV
+
+  CI            Conformal index structures (DXXXXcGyn, NS_HDSpilln, NS_CSn)
+                CI
+                CI(PTV3500_ENT, 3500cGy)
+
+  autocrop      Crop lower-dose PTVs from higher-dose PTVs (0=4%, 1=6%, 2=8% default)
+                autocrop
+                autocrop(dose_gradient = 1)
+
+  srs_wire      Extract Brain skin wires (NS_Wires, Body_Identify, update BODY)
+                srs_wire";
         }
 
         private void ShowSummaryWindow(ExecutionReport report)
@@ -332,12 +434,12 @@ namespace VMS.TPS
                 foreach (string line in report.Notices) sb.AppendLine("  * " + line);
             }
 
-            sb.AppendLine();
-            sb.AppendLine("=== Skipped Structures ===");
-            if (report.Skipped.Count == 0)
-                sb.AppendLine("  (None)");
-            else
+            if (report.Skipped.Count > 0)
+            {
+                sb.AppendLine();
+                sb.AppendLine("=== Skipped Structures ===");
                 foreach (string line in report.Skipped) sb.AppendLine("  - " + line);
+            }
 
             sb.AppendLine();
             sb.AppendLine("=== Failed / Could Not Be Created ===");
@@ -393,7 +495,7 @@ namespace VMS.TPS
         // =========================================================================
         // 2. Statement Splitting & Command Detection
         // =========================================================================
-        private List<string> ExtractStatements(string input)
+        internal List<string> ExtractStatements(string input)
         {
             List<string> results = new List<string>();
             string[] lines = input.Replace("\r\n", "\n").Split('\n');
@@ -463,22 +565,28 @@ namespace VMS.TPS
             return parts;
         }
 
-        private bool IsSrsWireCommand(string stmt)
+        internal bool IsSrsWireCommand(string stmt)
         {
             return Regex.IsMatch(stmt, @"^srs_wire\s*(\(\s*\))?$", RegexOptions.IgnoreCase);
         }
 
-        private bool IsAutoCropPtvCommand(string stmt)
+        internal bool IsAutoCropCommand(string stmt)
         {
-            return Regex.IsMatch(stmt, @"^autocropptv(\s*\(.*\))?$", RegexOptions.IgnoreCase);
+            return Regex.IsMatch(stmt, @"^autocrop(\s*\(.*\))?$", RegexOptions.IgnoreCase);
         }
 
-        private bool IsCiCommand(string stmt)
+        internal bool IsIsodoseCommand(string stmt)
+        {
+            if (FindTopLevelEquals(stmt) >= 0) return false;
+            return Regex.IsMatch(stmt, @"^isodose(?:\s*\([^)]*\))?(?:\s*\[[^\]]*\])?$", RegexOptions.IgnoreCase);
+        }
+
+        internal bool IsCiCommand(string stmt)
         {
             return Regex.IsMatch(stmt, @"^CI(\s*\(.*\))?$", RegexOptions.IgnoreCase);
         }
 
-        private bool IsHiCommand(string stmt)
+        internal bool IsHiCommand(string stmt)
         {
             return Regex.IsMatch(stmt, @"^HI\s*(\(.*\))?$", RegexOptions.IgnoreCase);
         }
@@ -486,7 +594,7 @@ namespace VMS.TPS
         // =========================================================================
         // 3. Formula Execution Engine (NewStructureID = Expression [Options])
         // =========================================================================
-        private void ExecuteFormulaStatement(ScriptContext context, string stmt, ref ConflictPolicy conflictPolicy, ExecutionReport report)
+        private void ExecuteFormulaStatement(ScriptContext context, string stmt, ExecutionReport report)
         {
             StructureSet ss = context.StructureSet;
 
@@ -510,37 +618,42 @@ namespace VMS.TPS
             if (string.IsNullOrWhiteSpace(exprText))
                 throw new FormatException($"Formula for '{targetId}' has an empty expression.");
 
+            // Direct isodose assignment (e.g., dose_100%abc = isodose, MyDose = isodose(30Gy) [Color=Red])
+            if (IsIsodoseCommand(exprText))
+            {
+                ExecuteIsodoseCommand(context, stmt, report, explicitTargetId: targetId, explicitCommandBody: exprText, explicitOptions: options);
+                return;
+            }
+
             List<Token> tokens = Tokenize(exprText);
             ExprParser parser = new ExprParser(tokens);
             ExprNode ast = parser.ParseExpression();
 
             List<Structure> referencedInputs = new List<Structure>();
-            CollectReferencedStructures(ast, ss, referencedInputs);
+            bool hasIsodoseInput = false;
+            CollectReferencedStructures(ast, ss, referencedInputs, ref hasIsodoseInput);
 
-            if (referencedInputs.Count == 0)
+            if (referencedInputs.Count == 0 && !hasIsodoseInput)
                 throw new InvalidOperationException($"No valid input structures found for '{targetId}'.");
 
-            Structure existing = FindStructureById(ss, targetId);
-            if (existing != null)
-            {
-                if (!ShouldReplaceExisting(existing.Id, ref conflictPolicy, report))
-                {
-                    return;
-                }
-            }
+            if (hasIsodoseInput && (context.PlanSetup == null || context.PlanSetup.Dose == null))
+                throw new InvalidOperationException($"Formula for '{targetId}' uses isodose, which requires an open plan with a calculated dose.");
 
-            // Default High_Resolution: true if all input structures are PTVs; otherwise false.
+            Structure existing = FindStructureById(ss, targetId);
+
+            // Default High_Resolution: true if all input structures are PTVs (and no isodose operand); otherwise false.
             // Both High_Resolution=true (temp upsample) and High_Resolution=false (temp standard-res copy)
             // keep all input structures' original resolutions unchanged.
-            bool allInputsArePtv = referencedInputs.All(IsPtvStructure);
+            bool allInputsArePtv = !hasIsodoseInput && referencedInputs.All(IsPtvStructure);
             bool targetHighRes = options.HighResolution.HasValue ? options.HighResolution.Value : allInputsArePtv;
 
             Dictionary<Structure, Structure> tempResCopies = new Dictionary<Structure, Structure>();
+            List<Structure> tempExtraStructures = new List<Structure>();
             Structure selfOverwriteSnapshot = null;
 
             try
             {
-                SegmentVolume resultVolume = EvaluateAst(ast, ss, targetHighRes, tempResCopies);
+                SegmentVolume resultVolume = EvaluateAst(ast, context, ss, targetHighRes, tempResCopies, tempExtraStructures);
 
                 if (existing != null && referencedInputs.Contains(existing))
                 {
@@ -574,6 +687,7 @@ namespace VMS.TPS
             {
                 SafeRemoveStructure(ss, selfOverwriteSnapshot);
                 CleanupTempStructures(ss, tempResCopies.Values);
+                CleanupTempStructures(ss, tempExtraStructures);
             }
         }
 
@@ -584,7 +698,7 @@ namespace VMS.TPS
                    s.Id.StartsWith("PTV", StringComparison.OrdinalIgnoreCase);
         }
 
-        private bool TryExtractDoseFromPtvName(string ptvId, out double doseCgy)
+        internal bool TryExtractDoseFromPtvName(string ptvId, out double doseCgy)
         {
             doseCgy = 0;
             if (string.IsNullOrWhiteSpace(ptvId)) return false;
@@ -597,7 +711,7 @@ namespace VMS.TPS
             return double.TryParse(digits, NumberStyles.Float, CultureInfo.InvariantCulture, out doseCgy) && doseCgy > 0;
         }
 
-        private int FindTopLevelEquals(string stmt)
+        internal int FindTopLevelEquals(string stmt)
         {
             bool inQuotes = false;
             int parenDepth = 0;
@@ -619,7 +733,7 @@ namespace VMS.TPS
             return -1;
         }
 
-        private string ExtractTrailingOptions(string rhs, StructureOptions options)
+        internal string ExtractTrailingOptions(string rhs, StructureOptions options)
         {
             string trimmed = rhs.Trim();
             if (!trimmed.EndsWith("]")) return trimmed;
@@ -744,7 +858,264 @@ namespace VMS.TPS
         }
 
         // =========================================================================
-        // 4. Built-in Command: CI(PTV, Dose)
+        // 4. Built-in Command: isodose
+        // =========================================================================
+        private void ExecuteIsodoseCommand(
+            ScriptContext context,
+            string stmt,
+            ExecutionReport report,
+            string explicitTargetId = null,
+            string explicitCommandBody = null,
+            StructureOptions explicitOptions = null)
+        {
+            PlanSetup plan = context.PlanSetup;
+            if (plan == null || plan.Dose == null)
+            {
+                report.Failed.Add($"[{stmt}] -> Error: No open plan with a calculated dose (context.PlanSetup with Dose != null) was found.");
+                return;
+            }
+
+            StructureOptions options = explicitOptions ?? new StructureOptions();
+            string commandBody = explicitCommandBody ?? ExtractTrailingOptions(stmt, options);
+
+            Match cmdMatch = Regex.Match(commandBody, @"^isodose(?:\s*\((.*)\))?$", RegexOptions.IgnoreCase);
+            if (!cmdMatch.Success)
+            {
+                report.Failed.Add($"[{stmt}] -> Error: Invalid isodose syntax. Examples: isodose, isodose(100%), isodose(3200cGy), isodose(50%, 95%, 100%).");
+                return;
+            }
+
+            List<IsodoseLevelSpec> levels = new List<IsodoseLevelSpec>();
+            if (cmdMatch.Groups[1].Success)
+            {
+                string inner = cmdMatch.Groups[1].Value.Trim();
+                if (!string.IsNullOrEmpty(inner))
+                {
+                    List<string> rawArgs = SplitOutsideQuotesAndBrackets(inner, ',')
+                        .Select(a => a.Trim())
+                        .Where(a => !string.IsNullOrEmpty(a))
+                        .ToList();
+
+                    foreach (string rawArg in rawArgs)
+                    {
+                        string valText = rawArg;
+                        int eq = rawArg.IndexOf('=');
+                        if (eq > 0)
+                        {
+                            string key = rawArg.Substring(0, eq).Trim();
+                            if (!key.Equals("dose", StringComparison.OrdinalIgnoreCase) &&
+                                !key.Equals("level", StringComparison.OrdinalIgnoreCase))
+                            {
+                                report.Failed.Add($"[{stmt}] -> Error: Unknown parameter '{key}'. Supported parameters: dose, level (or pass dose values directly, e.g., isodose(100%, 30Gy)).");
+                                return;
+                            }
+                            valText = rawArg.Substring(eq + 1).Trim();
+                        }
+
+                        if (!TryParseIsodoseLevel(Unquote(valText), out IsodoseLevelSpec parsed, out string parseError))
+                        {
+                            report.Failed.Add($"[{stmt}] -> Error: {parseError}");
+                            return;
+                        }
+
+                        levels.Add(parsed);
+                    }
+                }
+            }
+
+            // Default when called as 'isodose' or 'isodose()'
+            if (levels.Count == 0)
+            {
+                levels.Add(new IsodoseLevelSpec
+                {
+                    Value = 100.0,
+                    Unit = DoseValue.DoseUnit.Percent,
+                    DisplayLabel = "100%",
+                    BaseStructureId = "D100%"
+                });
+            }
+
+            if (!string.IsNullOrWhiteSpace(explicitTargetId) && levels.Count > 1)
+            {
+                report.Failed.Add($"[{stmt}] -> Error: Cannot assign multiple isodose levels to a single structure '{explicitTargetId}'. Specify a single dose level or omit '{explicitTargetId} ='.");
+                return;
+            }
+
+            StructureSet ss = context.StructureSet;
+            bool targetHighRes = options.HighResolution.HasValue && options.HighResolution.Value;
+            DoseValuePresentation originalPresentation = plan.DoseValuePresentation;
+
+            try
+            {
+                foreach (IsodoseLevelSpec level in levels)
+                {
+                    string targetId = !string.IsNullOrWhiteSpace(explicitTargetId)
+                        ? explicitTargetId
+                        : ResolveNextIsodoseStructureId(ss, level.BaseStructureId);
+
+                    if (targetId == null)
+                    {
+                        report.Failed.Add($"[{stmt}] -> Error: Unable to find an available structure ID for base '{level.BaseStructureId}'.");
+                        continue;
+                    }
+
+                    Structure existingBefore = FindStructureById(ss, targetId);
+
+                    // Always create standard-resolution first for ConvertDoseLevelToStructure, then upsample if requested
+                    Structure doseStruct = PrepareTargetStructure(context, targetId, options, targetHighRes: false, out string prepError);
+                    if (doseStruct == null)
+                    {
+                        report.Failed.Add($"[{stmt}] -> Error creating '{targetId}': {prepError}");
+                        continue;
+                    }
+
+                    bool createdNew = (existingBefore == null || !ReferenceEquals(doseStruct, existingBefore));
+
+                    try
+                    {
+                        if (!doseStruct.IsEmpty)
+                        {
+                            doseStruct.SegmentVolume = doseStruct.SegmentVolume.Sub(doseStruct.SegmentVolume);
+                        }
+
+                        ConvertDoseLevelIntoStructure(plan, doseStruct, level);
+
+                        if (targetHighRes && !doseStruct.IsHighResolution)
+                        {
+                            if (doseStruct.CanConvertToHighResolution())
+                            {
+                                doseStruct.ConvertToHighResolution();
+                            }
+                            else if (!(ss.Image != null && ss.Image.XSize <= 256 && ss.Image.YSize <= 256))
+                            {
+                                if (createdNew) SafeRemoveStructure(ss, doseStruct);
+                                report.Failed.Add($"[{stmt}] -> Error: Structure '{targetId}' could not be converted to high-resolution.");
+                                continue;
+                            }
+                        }
+
+                        string colorLabel = options.ColorExplicit ? options.ColorName : $"{options.AssignedColorName} (random)";
+                        string emptyNote = doseStruct.IsEmpty ? " [Warning: isodose volume is empty]" : $" ({doseStruct.Volume:F2} cc)";
+                        report.Created.Add($"'{doseStruct.Id}' ({level.DisplayLabel} isodose from plan '{plan.Id}') [Type={doseStruct.DicomType}, HighRes={doseStruct.IsHighResolution}, Color={colorLabel}]{emptyNote}");
+                    }
+                    catch (Exception ex)
+                    {
+                        if (createdNew) SafeRemoveStructure(ss, doseStruct);
+                        report.Failed.Add($"[{stmt}] -> Error converting {level.DisplayLabel} isodose to '{targetId}': {ex.Message}");
+                    }
+                }
+            }
+            finally
+            {
+                try { plan.DoseValuePresentation = originalPresentation; } catch { }
+            }
+        }
+
+        private void ConvertDoseLevelIntoStructure(PlanSetup plan, Structure targetStruct, IsodoseLevelSpec level)
+        {
+            DoseValue targetDoseValue;
+            if (level.Unit == DoseValue.DoseUnit.Percent)
+            {
+                plan.DoseValuePresentation = DoseValuePresentation.Relative;
+                targetDoseValue = new DoseValue(level.Value, DoseValue.DoseUnit.Percent);
+            }
+            else
+            {
+                plan.DoseValuePresentation = DoseValuePresentation.Absolute;
+                DoseValue.DoseUnit planDoseUnit = plan.Dose.DoseMax3D.Unit;
+                double doseCgy = (level.Unit == DoseValue.DoseUnit.Gy) ? level.Value * 100.0 : level.Value;
+                targetDoseValue = (planDoseUnit == DoseValue.DoseUnit.Gy)
+                    ? new DoseValue(doseCgy / 100.0, DoseValue.DoseUnit.Gy)
+                    : new DoseValue(doseCgy, DoseValue.DoseUnit.cGy);
+            }
+
+            targetStruct.ConvertDoseLevelToStructure(plan.Dose, targetDoseValue);
+        }
+
+        internal bool TryParseIsodoseLevel(string rawValue, out IsodoseLevelSpec spec, out string error)
+        {
+            spec = null;
+            error = string.Empty;
+
+            if (string.IsNullOrWhiteSpace(rawValue))
+            {
+                error = "Dose value cannot be empty. Examples: 100%, 3000cGy, 25.45Gy.";
+                return false;
+            }
+
+            string trimmed = rawValue.Trim();
+            Match m = Regex.Match(trimmed, @"^([0-9]+(?:\.[0-9]+)?)\s*(%|cGy|Gy)$", RegexOptions.IgnoreCase);
+            if (!m.Success)
+            {
+                error = $"Invalid dose '{rawValue}'. Specify a positive number with unit %, cGy, or Gy (e.g., 100%, 3000cGy, 25.45Gy).";
+                return false;
+            }
+
+            if (!double.TryParse(m.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double val) || val <= 0)
+            {
+                error = $"Dose value '{rawValue}' must be greater than 0.";
+                return false;
+            }
+
+            string numLabel = val.ToString("0.####", CultureInfo.InvariantCulture);
+            string unitRaw = m.Groups[2].Value;
+
+            if (unitRaw == "%")
+            {
+                spec = new IsodoseLevelSpec
+                {
+                    Value = val,
+                    Unit = DoseValue.DoseUnit.Percent,
+                    DisplayLabel = $"{numLabel}%",
+                    BaseStructureId = $"D{numLabel}%"
+                };
+            }
+            else if (unitRaw.Equals("Gy", StringComparison.OrdinalIgnoreCase))
+            {
+                string cgyLabel = Math.Round(val * 100.0, 4).ToString("0.####", CultureInfo.InvariantCulture);
+                spec = new IsodoseLevelSpec
+                {
+                    Value = val,
+                    Unit = DoseValue.DoseUnit.Gy,
+                    DisplayLabel = $"{numLabel} Gy",
+                    BaseStructureId = $"D{cgyLabel}cGy"
+                };
+            }
+            else
+            {
+                spec = new IsodoseLevelSpec
+                {
+                    Value = val,
+                    Unit = DoseValue.DoseUnit.cGy,
+                    DisplayLabel = $"{numLabel} cGy",
+                    BaseStructureId = $"D{numLabel}cGy"
+                };
+            }
+
+            return true;
+        }
+
+        private string ResolveNextIsodoseStructureId(StructureSet ss, string baseName)
+        {
+            string baseCandidate = baseName.Length > MaxStructureIdLength
+                ? baseName.Substring(0, MaxStructureIdLength)
+                : baseName;
+
+            if (FindStructureById(ss, baseCandidate) == null)
+                return baseCandidate;
+
+            for (int n = 1; n <= 999; n++)
+            {
+                string indexed = BuildIndexedStructureId(baseName, n);
+                if (FindStructureById(ss, indexed) == null)
+                    return indexed;
+            }
+
+            return null;
+        }
+
+        // =========================================================================
+        // 4b. Built-in Command: CI(PTV, Dose)
         // =========================================================================
         private void ExecuteCiCommand(ScriptContext context, string stmt, ExecutionReport report)
         {
@@ -1007,12 +1378,12 @@ namespace VMS.TPS
             }
         }
 
-        private bool IsDoseLiteral(string val)
+        internal bool IsDoseLiteral(string val)
         {
             return Regex.IsMatch(val.Trim(), @"^[0-9]+(?:\.[0-9]+)?\s*(?:c?Gy)?$", RegexOptions.IgnoreCase);
         }
 
-        private bool TryParseDoseCgy(string val, out double doseCgy)
+        internal bool TryParseDoseCgy(string val, out double doseCgy)
         {
             doseCgy = 0;
             Match m = Regex.Match(val.Trim(), @"^([0-9]+(?:\.[0-9]+)?)\s*(cGy|Gy)?$", RegexOptions.IgnoreCase);
@@ -1030,7 +1401,7 @@ namespace VMS.TPS
             return true;
         }
 
-        private string BuildIndexedStructureId(string baseName, int index)
+        internal string BuildIndexedStructureId(string baseName, int index)
         {
             string suffix = index.ToString(CultureInfo.InvariantCulture);
             int maxBaseLen = MaxStructureIdLength - suffix.Length;
@@ -1044,7 +1415,7 @@ namespace VMS.TPS
         // =========================================================================
         // 5. Built-in Command: srs_wire
         // =========================================================================
-        private void ExecuteSrsWire(ScriptContext context, ref ConflictPolicy conflictPolicy, ExecutionReport report)
+        private void ExecuteSrsWire(ScriptContext context, ExecutionReport report)
         {
             StructureSet ss = context.StructureSet;
             Image image = ss.Image;
@@ -1179,49 +1550,34 @@ namespace VMS.TPS
             }
 
             // 1. Create / Replace NS_Wires [Type=CONTROL, Color=DeepSkyBlue, High_Resolution=true]
-            Structure nsWires = FindStructureById(ss, "NS_Wires");
-            bool buildNsWires = true;
-            if (nsWires != null)
+            StructureOptions wireOpts = new StructureOptions
             {
-                buildNsWires = ShouldReplaceExisting("NS_Wires", ref conflictPolicy, report);
-            }
+                DicomType = "CONTROL",
+                TypeExplicit = true,
+                Color = Colors.DeepSkyBlue,
+                ColorName = "DeepSkyBlue",
+                ColorExplicit = true,
+                HighResolution = true
+            };
 
-            if (buildNsWires)
+            Structure nsWires = PrepareTargetStructure(context, "NS_Wires", wireOpts, targetHighRes: true, out string wireErr);
+            if (nsWires == null)
             {
-                StructureOptions wireOpts = new StructureOptions
-                {
-                    DicomType = "CONTROL",
-                    TypeExplicit = true,
-                    Color = Colors.DeepSkyBlue,
-                    ColorName = "DeepSkyBlue",
-                    ColorExplicit = true,
-                    HighResolution = true
-                };
-
-                nsWires = PrepareTargetStructure(context, "NS_Wires", wireOpts, targetHighRes: true, out string wireErr);
-                if (nsWires == null)
-                {
-                    report.Failed.Add($"[srs_wire] 'NS_Wires': {wireErr}");
-                    return;
-                }
-
-                if (!nsWires.IsEmpty)
-                {
-                    nsWires.SegmentVolume = nsWires.SegmentVolume.Sub(nsWires.SegmentVolume);
-                }
-
-                ApplyTracedPolygons(nsWires, wirePolygonsBySlice);
-
-                string wireEmptyNote = nsWires.IsEmpty
-                    ? " [Warning: no wire voxels (900-30000 HU) found inside Brain skin ring]"
-                    : $" ({nsWires.Volume:F3} cc across {wirePolygonsBySlice.Count} slice(s))";
-                report.Created.Add($"'NS_Wires' [Type={nsWires.DicomType}, HighRes={nsWires.IsHighResolution}, Color=DeepSkyBlue]{wireEmptyNote}");
-            }
-            else if (nsWires == null || nsWires.IsEmpty)
-            {
-                report.Failed.Add("[srs_wire] Cannot build 'Body_Identify' because 'NS_Wires' was skipped and has no volume.");
+                report.Failed.Add($"[srs_wire] 'NS_Wires': {wireErr}");
                 return;
             }
+
+            if (!nsWires.IsEmpty)
+            {
+                nsWires.SegmentVolume = nsWires.SegmentVolume.Sub(nsWires.SegmentVolume);
+            }
+
+            ApplyTracedPolygons(nsWires, wirePolygonsBySlice);
+
+            string wireEmptyNote = nsWires.IsEmpty
+                ? " [Warning: no wire voxels (900-30000 HU) found inside Brain skin ring]"
+                : $" ({nsWires.Volume:F3} cc across {wirePolygonsBySlice.Count} slice(s))";
+            report.Created.Add($"'NS_Wires' [Type={nsWires.DicomType}, HighRes={nsWires.IsHighResolution}, Color=DeepSkyBlue]{wireEmptyNote}");
 
             if (!nsWires.IsHighResolution)
             {
@@ -1237,79 +1593,69 @@ namespace VMS.TPS
             }
 
             // 2. Create / Replace Body_Identify = BODY + NS_Wires [Type=Organ, Color=Brown, High_Resolution=true]
-            Structure existingBodyId = FindStructureById(ss, "Body_Identify");
-            bool buildBodyId = true;
-            if (existingBodyId != null)
+            StructureOptions bodyIdOpts = new StructureOptions
             {
-                buildBodyId = ShouldReplaceExisting("Body_Identify", ref conflictPolicy, report);
+                DicomType = "ORGAN",
+                TypeExplicit = true,
+                Color = Colors.Brown,
+                ColorName = "Brown",
+                ColorExplicit = true,
+                HighResolution = true
+            };
+
+            Structure bodyIdentify = PrepareTargetStructure(context, "Body_Identify", bodyIdOpts, targetHighRes: true, out string bodyIdErr);
+            if (bodyIdentify == null)
+            {
+                report.Failed.Add($"[srs_wire] 'Body_Identify': {bodyIdErr}");
             }
-
-            if (buildBodyId)
+            else
             {
-                StructureOptions bodyIdOpts = new StructureOptions
+                Structure tempBody = null;
+                try
                 {
-                    DicomType = "ORGAN",
-                    TypeExplicit = true,
-                    Color = Colors.Brown,
-                    ColorName = "Brown",
-                    ColorExplicit = true,
-                    HighResolution = true
-                };
-
-                Structure bodyIdentify = PrepareTargetStructure(context, "Body_Identify", bodyIdOpts, targetHighRes: true, out string bodyIdErr);
-                if (bodyIdentify == null)
-                {
-                    report.Failed.Add($"[srs_wire] 'Body_Identify': {bodyIdErr}");
-                }
-                else
-                {
-                    Structure tempBody = null;
-                    try
+                    SegmentVolume bodyVol;
+                    if (nsWires.IsHighResolution)
                     {
-                        SegmentVolume bodyVol;
-                        if (nsWires.IsHighResolution)
+                        if (!body.IsHighResolution)
                         {
-                            if (!body.IsHighResolution)
-                            {
-                                tempBody = CreateTempStructure(ss, requireHighRes: false);
-                                tempBody.SegmentVolume = body.SegmentVolume;
-                                if (tempBody.CanConvertToHighResolution())
-                                    tempBody.ConvertToHighResolution();
-                                bodyVol = tempBody.SegmentVolume;
-                            }
-                            else
-                            {
-                                bodyVol = body.SegmentVolume;
-                            }
-
-                            if (!bodyIdentify.IsHighResolution && bodyIdentify.CanConvertToHighResolution())
-                            {
-                                bodyIdentify.ConvertToHighResolution();
-                            }
+                            tempBody = CreateTempStructure(ss, requireHighRes: false);
+                            tempBody.SegmentVolume = body.SegmentVolume;
+                            if (tempBody.CanConvertToHighResolution())
+                                tempBody.ConvertToHighResolution();
+                            bodyVol = tempBody.SegmentVolume;
                         }
                         else
                         {
-                            if (body.IsHighResolution)
-                            {
-                                tempBody = CreateTempStructure(ss, requireHighRes: false);
-                                CopyContoursBetweenStructures(image, body, tempBody);
-                                bodyVol = tempBody.SegmentVolume;
-                            }
-                            else
-                            {
-                                bodyVol = body.SegmentVolume;
-                            }
+                            bodyVol = body.SegmentVolume;
                         }
 
-                        bodyIdentify.SegmentVolume = bodyVol.Or(nsWires.SegmentVolume);
+                        if (!bodyIdentify.IsHighResolution && bodyIdentify.CanConvertToHighResolution())
+                        {
+                            bodyIdentify.ConvertToHighResolution();
+                        }
                     }
-                    finally
+                    else
                     {
-                        SafeRemoveStructure(ss, tempBody);
+                        if (body.IsHighResolution)
+                        {
+                            tempBody = CreateTempStructure(ss, requireHighRes: false);
+                            CopyContoursBetweenStructures(image, body, tempBody);
+                            bodyVol = tempBody.SegmentVolume;
+                        }
+                        else
+                        {
+                            bodyVol = body.SegmentVolume;
+                        }
                     }
 
-                    report.Created.Add($"'Body_Identify' = BODY + NS_Wires [Type={bodyIdentify.DicomType}, HighRes={bodyIdentify.IsHighResolution}, Color=Brown] ({bodyIdentify.Volume:F2} cc)");
+                    bodyIdentify.SegmentVolume = bodyVol.Or(nsWires.SegmentVolume);
                 }
+                finally
+                {
+                    SafeRemoveStructure(ss, tempBody);
+                }
+
+                report.Created.Add($"'Body_Identify' = BODY + NS_Wires [Type={bodyIdentify.DicomType}, HighRes={bodyIdentify.IsHighResolution}, Color=Brown] ({bodyIdentify.Volume:F2} cc)");
             }
 
             // 3. BODY = BODY - NS_Wires [High_Resolution=false] (keep BODY at standard resolution)
@@ -1319,7 +1665,7 @@ namespace VMS.TPS
                 return;
             }
 
-            if (wirePolygonsBySlice.Count == 0 && buildNsWires)
+            if (wirePolygonsBySlice.Count == 0)
             {
                 report.Notices.Add("[srs_wire] 'BODY' was left unchanged because no wire contours were detected.");
                 return;
@@ -1334,14 +1680,7 @@ namespace VMS.TPS
                 Structure tempWireStd = CreateTempStructure(ss, requireHighRes: false);
                 try
                 {
-                    if (buildNsWires && wirePolygonsBySlice.Count > 0)
-                    {
-                        ApplyTracedPolygons(tempWireStd, wirePolygonsBySlice);
-                    }
-                    else
-                    {
-                        CopyContoursBetweenStructures(image, nsWires, tempWireStd);
-                    }
+                    ApplyTracedPolygons(tempWireStd, wirePolygonsBySlice);
 
                     if (!tempWireStd.IsEmpty)
                     {
@@ -1358,14 +1697,14 @@ namespace VMS.TPS
         }
 
         // =========================================================================
-        // 6. Built-in Command: autocropptv(dose_gradient = 2)   [0 = 4%, 1 = 6%, 2 = 8%]
+        // 6. Built-in Command: autocrop(dose_gradient = 2)   [0 = 4%, 1 = 6%, 2 = 8%]
         // =========================================================================
-        private void ExecuteAutoCropPtv(ScriptContext context, string stmt, ref ConflictPolicy conflictPolicy, ExecutionReport report)
+        private void ExecuteAutoCrop(ScriptContext context, string stmt, ExecutionReport report)
         {
             StructureSet ss = context.StructureSet;
 
             int gradientLevel = 2;
-            Match argMatch = Regex.Match(stmt, @"^autocropptv\s*\((.*)\)$", RegexOptions.IgnoreCase);
+            Match argMatch = Regex.Match(stmt, @"^autocrop\s*\((.*)\)$", RegexOptions.IgnoreCase);
             if (argMatch.Success)
             {
                 string inner = argMatch.Groups[1].Value.Trim();
@@ -1374,7 +1713,7 @@ namespace VMS.TPS
                     Match gMatch = Regex.Match(inner, @"^(?:dose_gradient\s*=\s*)?([+-]?\d+)$", RegexOptions.IgnoreCase);
                     if (!gMatch.Success || !int.TryParse(gMatch.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out gradientLevel))
                     {
-                        report.Failed.Add($"[{stmt}] -> Invalid dose_gradient parameter. Expected 0 (4%), 1 (6%), or 2 (8%). Example: autocropptv(dose_gradient = 2)");
+                        report.Failed.Add($"[{stmt}] -> Invalid dose_gradient parameter. Expected 0 (4%), 1 (6%), or 2 (8%). Example: autocrop(dose_gradient = 2)");
                         return;
                     }
                 }
@@ -1429,7 +1768,7 @@ namespace VMS.TPS
 
             if (ignoredPtvs.Count > 0)
             {
-                report.Notices.Add($"[autocropptv] Ignored PTV-type structure(s) without a dose number in name: {string.Join(", ", ignoredPtvs)}.");
+                report.Notices.Add($"[autocrop] Ignored PTV-type structure(s) without a dose number in name: {string.Join(", ", ignoredPtvs)}.");
             }
 
             if (doseGroups.Count == 0)
@@ -1470,13 +1809,7 @@ namespace VMS.TPS
                     string optName = $"zPTV{lowDose.ToString(CultureInfo.InvariantCulture)}_opt";
                     if (optName.Length > MaxStructureIdLength)
                     {
-                        report.Failed.Add($"[autocropptv] Generated structure ID '{optName}' exceeds Eclipse's {MaxStructureIdLength}-character limit.");
-                        continue;
-                    }
-
-                    Structure existing = FindStructureById(ss, optName);
-                    if (existing != null && !ShouldReplaceExisting(existing.Id, ref conflictPolicy, report))
-                    {
+                        report.Failed.Add($"[autocrop] Generated structure ID '{optName}' exceeds Eclipse's {MaxStructureIdLength}-character limit.");
                         continue;
                     }
 
@@ -1503,7 +1836,7 @@ namespace VMS.TPS
                     Structure target = PrepareTargetStructure(context, optName, opts, targetHighRes: true, out string prepError);
                     if (target == null)
                     {
-                        report.Failed.Add($"[autocropptv] '{optName}': {prepError}");
+                        report.Failed.Add($"[autocrop] '{optName}': {prepError}");
                         continue;
                     }
 
@@ -1522,35 +1855,8 @@ namespace VMS.TPS
         }
 
         // =========================================================================
-        // 7. Structure Creation, Conflict Handling & Resolution Conversion Helpers
+        // 7. Structure Creation & Resolution Conversion Helpers
         // =========================================================================
-        private bool ShouldReplaceExisting(string structureId, ref ConflictPolicy policy, ExecutionReport report)
-        {
-            if (policy == ConflictPolicy.ReplaceAll) return true;
-            if (policy == ConflictPolicy.SkipAll)
-            {
-                report.Skipped.Add($"'{structureId}' (existing structure skipped - Skip All).");
-                return false;
-            }
-
-            ConflictResolution choice = AskExistingStructureConflict(structureId);
-            switch (choice)
-            {
-                case ConflictResolution.ReplaceThis:
-                    return true;
-                case ConflictResolution.ReplaceAll:
-                    policy = ConflictPolicy.ReplaceAll;
-                    return true;
-                case ConflictResolution.SkipAll:
-                    policy = ConflictPolicy.SkipAll;
-                    report.Skipped.Add($"'{structureId}' (existing structure skipped - Skip All).");
-                    return false;
-                default:
-                    report.Skipped.Add($"'{structureId}' (existing structure skipped by user).");
-                    return false;
-            }
-        }
-
         private Structure PrepareTargetStructure(
             ScriptContext context,
             string targetId,
@@ -1852,7 +2158,7 @@ namespace VMS.TPS
         // =========================================================================
         // 8. AST Evaluation & Geometry Helpers (Margins, Rings, Wildcards)
         // =========================================================================
-        private void CollectReferencedStructures(ExprNode node, StructureSet ss, List<Structure> list)
+        private void CollectReferencedStructures(ExprNode node, StructureSet ss, List<Structure> list, ref bool hasIsodoseInput)
         {
             if (node is StructureNode sn)
             {
@@ -1862,6 +2168,10 @@ namespace VMS.TPS
                 if (!s.HasSegment || s.IsEmpty)
                     throw new InvalidOperationException($"Structure '{s.Id}' is empty.");
                 if (!list.Contains(s)) list.Add(s);
+            }
+            else if (node is IsodoseNode)
+            {
+                hasIsodoseInput = true;
             }
             else if (node is WildcardNode wn)
             {
@@ -1875,20 +2185,20 @@ namespace VMS.TPS
             }
             else if (node is BinaryNode bn)
             {
-                CollectReferencedStructures(bn.Left, ss, list);
-                CollectReferencedStructures(bn.Right, ss, list);
+                CollectReferencedStructures(bn.Left, ss, list, ref hasIsodoseInput);
+                CollectReferencedStructures(bn.Right, ss, list, ref hasIsodoseInput);
             }
             else if (node is MarginNode mn)
             {
-                CollectReferencedStructures(mn.Inner, ss, list);
+                CollectReferencedStructures(mn.Inner, ss, list, ref hasIsodoseInput);
             }
             else if (node is AsymMarginNode an)
             {
-                CollectReferencedStructures(an.Inner, ss, list);
+                CollectReferencedStructures(an.Inner, ss, list, ref hasIsodoseInput);
             }
             else if (node is RingNode rn)
             {
-                CollectReferencedStructures(rn.Inner, ss, list);
+                CollectReferencedStructures(rn.Inner, ss, list, ref hasIsodoseInput);
             }
         }
 
@@ -1914,14 +2224,38 @@ namespace VMS.TPS
 
         private SegmentVolume EvaluateAst(
             ExprNode node,
+            ScriptContext context,
             StructureSet ss,
             bool highResMode,
-            Dictionary<Structure, Structure> tempCache)
+            Dictionary<Structure, Structure> tempCache,
+            List<Structure> tempExtraStructures)
         {
             if (node is StructureNode sn)
             {
                 Structure s = FindStructureById(ss, sn.StructureId);
                 return GetSegmentVolumeAtResolution(ss, s, highResMode, tempCache);
+            }
+
+            if (node is IsodoseNode iso)
+            {
+                PlanSetup plan = context.PlanSetup;
+                if (plan == null || plan.Dose == null)
+                    throw new InvalidOperationException("isodose requires an open plan with a calculated dose.");
+
+                Structure tmpDose = CreateTempStructure(ss, requireHighRes: false);
+                tempExtraStructures.Add(tmpDose);
+
+                DoseValuePresentation originalPresentation = plan.DoseValuePresentation;
+                try
+                {
+                    ConvertDoseLevelIntoStructure(plan, tmpDose, iso.Level);
+                }
+                finally
+                {
+                    try { plan.DoseValuePresentation = originalPresentation; } catch { }
+                }
+
+                return GetSegmentVolumeAtResolution(ss, tmpDose, highResMode, tempCache);
             }
 
             if (node is WildcardNode wn)
@@ -1938,8 +2272,8 @@ namespace VMS.TPS
 
             if (node is BinaryNode bn)
             {
-                SegmentVolume left = EvaluateAst(bn.Left, ss, highResMode, tempCache);
-                SegmentVolume right = EvaluateAst(bn.Right, ss, highResMode, tempCache);
+                SegmentVolume left = EvaluateAst(bn.Left, context, ss, highResMode, tempCache, tempExtraStructures);
+                SegmentVolume right = EvaluateAst(bn.Right, context, ss, highResMode, tempCache, tempExtraStructures);
                 switch (bn.Operator)
                 {
                     case BinaryOp.Or: return left.Or(right);
@@ -1951,13 +2285,13 @@ namespace VMS.TPS
 
             if (node is MarginNode mn)
             {
-                SegmentVolume inner = EvaluateAst(mn.Inner, ss, highResMode, tempCache);
+                SegmentVolume inner = EvaluateAst(mn.Inner, context, ss, highResMode, tempCache, tempExtraStructures);
                 return ApplySymmetricMargin(inner, mn.MarginMm);
             }
 
             if (node is AsymMarginNode an)
             {
-                SegmentVolume inner = EvaluateAst(an.Inner, ss, highResMode, tempCache);
+                SegmentVolume inner = EvaluateAst(an.Inner, context, ss, highResMode, tempCache, tempExtraStructures);
                 return ApplyAsymmetricMargin(ss.Image, inner, an.Geometry, an.R, an.L, an.A, an.P, an.I, an.S);
             }
 
@@ -1966,7 +2300,7 @@ namespace VMS.TPS
                 if (rn.OuterMm <= rn.InnerMm)
                     throw new ArgumentException($"Ring outer margin ({rn.OuterMm} mm) must be greater than inner margin ({rn.InnerMm} mm).");
 
-                SegmentVolume innerVol = EvaluateAst(rn.Inner, ss, highResMode, tempCache);
+                SegmentVolume innerVol = EvaluateAst(rn.Inner, context, ss, highResMode, tempCache, tempExtraStructures);
                 SegmentVolume outerShell = ApplySymmetricMargin(innerVol, rn.OuterMm);
                 SegmentVolume innerShell = ApplySymmetricMargin(innerVol, rn.InnerMm);
                 return outerShell.Sub(innerShell);
@@ -2074,7 +2408,7 @@ namespace VMS.TPS
             return new VVector(x, y, zv);
         }
 
-        private bool IsPointInsideSinglePolygon(double x, double y, Point[] poly)
+        internal bool IsPointInsideSinglePolygon(double x, double y, Point[] poly)
         {
             bool inside = false;
             int n = poly.Length;
@@ -2100,7 +2434,7 @@ namespace VMS.TPS
             return inside;
         }
 
-        private bool[,] FilterSmallComponents(bool[,] mask, int xMin, int xMax, int yMin, int yMax, int minPixels, out bool anyKept)
+        internal bool[,] FilterSmallComponents(bool[,] mask, int xMin, int xMax, int yMin, int yMax, int minPixels, out bool anyKept)
         {
             int xSize = mask.GetLength(0);
             int ySize = mask.GetLength(1);
@@ -2291,7 +2625,7 @@ namespace VMS.TPS
             return fallback;
         }
 
-        private List<Tuple<int, int>> SimplifyCollinear(List<Tuple<int, int>> pts)
+        internal List<Tuple<int, int>> SimplifyCollinear(List<Tuple<int, int>> pts)
         {
             List<Tuple<int, int>> result = new List<Tuple<int, int>>();
             int n = pts.Count;
@@ -2314,16 +2648,16 @@ namespace VMS.TPS
         // =========================================================================
         // 10. Tokenizer & Recursive-Descent Parser
         // =========================================================================
-        private enum TokenKind { Identifier, Number, Unit, Operator, LParen, RParen, Comma, Equals }
+        internal enum TokenKind { Identifier, Number, Unit, Operator, LParen, RParen, Comma, Equals }
 
-        private class Token
+        internal class Token
         {
             public TokenKind Kind;
             public string Text;
             public double NumericValue;
         }
 
-        private List<Token> Tokenize(string expr)
+        internal List<Token> Tokenize(string expr)
         {
             List<Token> tokens = new List<Token>();
             int i = 0;
@@ -2353,6 +2687,12 @@ namespace VMS.TPS
                 if (c == ')') { tokens.Add(new Token { Kind = TokenKind.RParen, Text = ")" }); i++; continue; }
                 if (c == ',') { tokens.Add(new Token { Kind = TokenKind.Comma, Text = "," }); i++; continue; }
                 if (c == '=') { tokens.Add(new Token { Kind = TokenKind.Equals, Text = "=" }); i++; continue; }
+                if (c == '%' && tokens.Count > 0 && tokens[tokens.Count - 1].Kind == TokenKind.Number)
+                {
+                    tokens.Add(new Token { Kind = TokenKind.Unit, Text = "%" });
+                    i++;
+                    continue;
+                }
 
                 if (c == '+' || c == '|')
                 {
@@ -2417,7 +2757,7 @@ namespace VMS.TPS
                     while (i < len)
                     {
                         char ch = expr[i];
-                        if (char.IsLetterOrDigit(ch) || ch == '_' || ch == '.' || ch == '*')
+                        if (char.IsLetterOrDigit(ch) || ch == '_' || ch == '.' || ch == '*' || ch == '%')
                         {
                             i++;
                         }
@@ -2440,7 +2780,10 @@ namespace VMS.TPS
                     }
 
                     string word = expr.Substring(start, i - start);
-                    if ((word.Equals("mm", StringComparison.OrdinalIgnoreCase) || word.Equals("cm", StringComparison.OrdinalIgnoreCase)) &&
+                    if ((word.Equals("mm", StringComparison.OrdinalIgnoreCase) ||
+                         word.Equals("cm", StringComparison.OrdinalIgnoreCase) ||
+                         word.Equals("cGy", StringComparison.OrdinalIgnoreCase) ||
+                         word.Equals("Gy", StringComparison.OrdinalIgnoreCase)) &&
                         tokens.Count > 0 && tokens[tokens.Count - 1].Kind == TokenKind.Number)
                     {
                         tokens.Add(new Token { Kind = TokenKind.Unit, Text = word.ToLowerInvariant() });
@@ -2458,7 +2801,7 @@ namespace VMS.TPS
             return tokens;
         }
 
-        private class ExprParser
+        internal class ExprParser
         {
             private readonly List<Token> _tokens;
             private int _pos;
@@ -2545,8 +2888,10 @@ namespace VMS.TPS
                         return ParseAsymMarginCall();
                     if (tok.Text.Equals("Ring", StringComparison.OrdinalIgnoreCase))
                         return ParseRingCall();
+                    if (tok.Text.Equals("isodose", StringComparison.OrdinalIgnoreCase))
+                        return ParseIsodoseCall();
 
-                    throw new FormatException($"Unknown function '{tok.Text}'. Supported: Margin, AsymMargin, Ring.");
+                    throw new FormatException($"Unknown function '{tok.Text}'. Supported: Margin, AsymMargin, Ring, isodose.");
                 }
 
                 if (tok.Text.EndsWith("*"))
@@ -2661,6 +3006,70 @@ namespace VMS.TPS
                 return new RingNode { Inner = target, InnerMm = innerMm.Value, OuterMm = outerMm.Value };
             }
 
+            private ExprNode ParseIsodoseCall()
+            {
+                Expect(TokenKind.LParen, "(");
+
+                if (_pos < _tokens.Count && Peek().Kind == TokenKind.RParen)
+                {
+                    Consume();
+                    return new IsodoseNode
+                    {
+                        Level = new IsodoseLevelSpec
+                        {
+                            Value = 100.0,
+                            Unit = DoseValue.DoseUnit.Percent,
+                            DisplayLabel = "100%",
+                            BaseStructureId = "D100%"
+                        }
+                    };
+                }
+
+                if (_pos + 1 < _tokens.Count && Peek().Kind == TokenKind.Identifier && _tokens[_pos + 1].Kind == TokenKind.Equals)
+                {
+                    string key = Consume().Text;
+                    Consume();
+                    if (!key.Equals("dose", StringComparison.OrdinalIgnoreCase) &&
+                        !key.Equals("level", StringComparison.OrdinalIgnoreCase))
+                    {
+                        throw new FormatException($"Unknown isodose parameter '{key}'. Use 'dose' or 'level', or pass a dose value directly (e.g., isodose(105%)).");
+                    }
+                }
+
+                Token numTok = Expect(TokenKind.Number, "dose value");
+                double val = numTok.NumericValue;
+                if (val <= 0)
+                    throw new FormatException($"Dose value '{numTok.Text}' must be greater than 0.");
+
+                if (_pos >= _tokens.Count || (Peek().Kind != TokenKind.Unit && Peek().Kind != TokenKind.Identifier))
+                    throw new FormatException($"Missing dose unit after '{numTok.Text}'. Specify %, cGy, or Gy.");
+
+                string unitText = Consume().Text;
+                Expect(TokenKind.RParen, ")");
+
+                string numLabel = val.ToString("0.####", CultureInfo.InvariantCulture);
+                IsodoseLevelSpec spec;
+                if (unitText == "%")
+                {
+                    spec = new IsodoseLevelSpec { Value = val, Unit = DoseValue.DoseUnit.Percent, DisplayLabel = $"{numLabel}%", BaseStructureId = $"D{numLabel}%" };
+                }
+                else if (unitText.Equals("gy", StringComparison.OrdinalIgnoreCase))
+                {
+                    string cgyLabel = Math.Round(val * 100.0, 4).ToString("0.####", CultureInfo.InvariantCulture);
+                    spec = new IsodoseLevelSpec { Value = val, Unit = DoseValue.DoseUnit.Gy, DisplayLabel = $"{numLabel} Gy", BaseStructureId = $"D{cgyLabel}cGy" };
+                }
+                else if (unitText.Equals("cgy", StringComparison.OrdinalIgnoreCase))
+                {
+                    spec = new IsodoseLevelSpec { Value = val, Unit = DoseValue.DoseUnit.cGy, DisplayLabel = $"{numLabel} cGy", BaseStructureId = $"D{numLabel}cGy" };
+                }
+                else
+                {
+                    throw new FormatException($"Invalid dose unit '{unitText}'. Specify %, cGy, or Gy.");
+                }
+
+                return new IsodoseNode { Level = spec };
+            }
+
             private double ParseSignedDistanceMm()
             {
                 double sign = 1.0;
@@ -2674,14 +3083,9 @@ namespace VMS.TPS
                 Token numTok = Expect(TokenKind.Number, "number");
                 double val = numTok.NumericValue;
 
-                if (_pos < _tokens.Count && Peek().Kind == TokenKind.Unit)
-                {
-                    string unit = Consume().Text;
-                    if (unit == "cm") val *= 10.0;
-                }
-                else if (_pos < _tokens.Count && Peek().Kind == TokenKind.Identifier &&
-                         (Peek().Text.Equals("mm", StringComparison.OrdinalIgnoreCase) ||
-                          Peek().Text.Equals("cm", StringComparison.OrdinalIgnoreCase)))
+                if (_pos < _tokens.Count && (Peek().Kind == TokenKind.Unit || Peek().Kind == TokenKind.Identifier) &&
+                    (Peek().Text.Equals("mm", StringComparison.OrdinalIgnoreCase) ||
+                     Peek().Text.Equals("cm", StringComparison.OrdinalIgnoreCase)))
                 {
                     string unit = Consume().Text.ToLowerInvariant();
                     if (unit == "cm") val *= 10.0;
@@ -2711,7 +3115,7 @@ namespace VMS.TPS
         // =========================================================================
         // 11. Supporting Data Structures & AST Nodes
         // =========================================================================
-        private class StructureOptions
+        internal class StructureOptions
         {
             public string Code = "Control Region";
             public bool CodeExplicit = false;
@@ -2732,6 +3136,14 @@ namespace VMS.TPS
             public List<string> Failed { get; } = new List<string>();
         }
 
+        internal class IsodoseLevelSpec
+        {
+            public double Value;
+            public DoseValue.DoseUnit Unit;
+            public string DisplayLabel;
+            public string BaseStructureId;
+        }
+
         private class TracedPolygon
         {
             public VVector[] Points;
@@ -2744,45 +3156,50 @@ namespace VMS.TPS
             public bool Used;
         }
 
-        private enum BinaryOp { Or, Sub, And }
+        internal enum BinaryOp { Or, Sub, And }
 
-        private abstract class ExprNode { }
+        internal abstract class ExprNode { }
 
-        private class StructureNode : ExprNode
+        internal class StructureNode : ExprNode
         {
             public string StructureId;
         }
 
-        private class WildcardNode : ExprNode
+        internal class WildcardNode : ExprNode
         {
             public string Prefix;
         }
 
-        private class BinaryNode : ExprNode
+        internal class BinaryNode : ExprNode
         {
             public ExprNode Left;
             public ExprNode Right;
             public BinaryOp Operator;
         }
 
-        private class MarginNode : ExprNode
+        internal class MarginNode : ExprNode
         {
             public ExprNode Inner;
             public double MarginMm;
         }
 
-        private class AsymMarginNode : ExprNode
+        internal class AsymMarginNode : ExprNode
         {
             public ExprNode Inner;
             public StructureMarginGeometry Geometry;
             public double L, R, A, P, I, S;
         }
 
-        private class RingNode : ExprNode
+        internal class RingNode : ExprNode
         {
             public ExprNode Inner;
             public double InnerMm;
             public double OuterMm;
+        }
+
+        internal class IsodoseNode : ExprNode
+        {
+            public IsodoseLevelSpec Level;
         }
     }
 }

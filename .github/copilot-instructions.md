@@ -2,7 +2,7 @@
 
 ## Project Overview
 - **What this is:** Writeable C# / WPF binary plug-in (`Script.cs`, `v1.2.0.0`) for **Varian Eclipse / ESAPI v18.0** and **ARIA v18.1** (.NET Framework 4.8).
-- **Purpose:** Lets clinical users generate and modify structures via a minimal formula/command popup (Boolean ops, margins, rings, wildcards, `srs_wire`, `autocropptv`, `CI`, and planned `HI`).
+- **Purpose:** Lets clinical users generate and modify structures via a minimal formula/command popup (Boolean ops, margins, rings, wildcards, `srs_wire`, `autocrop`, `CI`, `isodose`, and planned `HI`).
 - **Development environment:** Edited in VS Code (macOS or Windows) and compiled into a single `.esapi.dll` in **Visual Studio Community on Windows**. Do **not** run `dotnet build` on macOS, and ignore missing `VMS.TPS.*` / `System.Windows` diagnostics on macOS.
 - **Full specification:** Refer to `SPEC.md` for complete syntax, command formulas, edge cases, and planned features. Refer to local ESAPI XML docs in `docs/` (`VMS.TPS.Common.Model.API.xml`, `VMS.TPS.Common.Model.Types.xml`) when verifying API signatures.
 

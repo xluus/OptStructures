@@ -426,3 +426,4 @@ FodyWeavers.xsd
 #*.lscache
 
 docs/
+.DS_Store
