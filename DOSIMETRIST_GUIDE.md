@@ -9,22 +9,19 @@ Your original contoured structures (such as `BODY`, `GTV`, `CTV`, `PTV`, and org
 ## 1. Getting Started in Eclipse (Step-by-Step)
 
 1. **Open your patient and Structure Set** in Eclipse.
-   - If you plan to use the **`CI`** shortcut, also make sure a **Plan with calculated dose** is open.
+   - If you plan to use **`isodose`** or **`CI`**, also make sure a **Plan with calculated dose** is open.
 2. **Launch the tool** from the Eclipse **Tools → Scripts** menu and select **`CreateStructures`**.
-3. **Type or paste your instructions** into the blank text box:
+3. **Type or paste your instructions** into the blank text box (or click **Help** in the bottom-left corner to open copyable usage examples):
    - Put **one instruction per line** (or separate multiple instructions on the same line with `;`).
    - Instructions run **from top to bottom**, so a structure you create on Line 1 can be used right away on Line 2.
    - To add a personal note or temporarily skip a line, start the line with `#` or `//`. Anything after `#` or `//` is ignored.
 4. Click **Run** (or **Cancel** to close without changing anything).
-5. **If a structure name already exists**, a popup asks what you want to do:
-   - **Replace This** — update just this structure
-   - **Replace All** — update this and any other existing structures in the current run
-   - **Skip This** — leave this existing structure alone and keep going
-   - **Skip All** — leave all existing structures alone
+5. **Existing structures:**
+   - Formulas, **`autocrop`**, **`srs_wire`**, and assigned `NewName = isodose(...)` **replace existing structures directly** without a popup prompt.
+   - Standalone **`isodose`** and **`CI`** never overwrite existing structures — they automatically append/increment a number (`D100%` → `D100%1`, `D3500cGy1` → `D3500cGy2`, etc.).
 6. **Review the Summary Window** at the end:
    - **Successfully Created / Updated Structures:** lists every structure built, its Eclipse Volume Type, resolution, color, and volume in `cc` (plus a warning if a resulting volume is empty).
-   - **Notices:** helpful heads-up messages (for example, if a PTV without a dose number in its name was skipped during `autocropptv`).
-   - **Skipped Structures:** structures you chose not to overwrite.
+   - **Notices:** helpful heads-up messages (for example, if a PTV without a dose number in its name was skipped during `autocrop`).
    - **Failed / Could Not Be Created:** any line with a typo or missing structure, with a message explaining how to fix it.
 
 ---
@@ -155,7 +152,7 @@ Instead of typing out every target name one by one, use a `*` shortcut to automa
 | **`GTV*`** | All non-empty structures with Volume Type `GTV` whose name starts with `GTV` |
 | **`ITV*`** | All non-empty structures starting with `ITV` (works whether their Volume Type is `ITV`, `CTV`, or `IRRAD_VOLUME`) |
 
-> **Good to know:** Optimization structures created by `autocropptv` are named `zPTV..._opt` (starting with `z`, Volume Type `CONTROL`), so `PTV*` will **never** accidentally pull them in.
+> **Good to know:** Optimization structures created by `autocrop` are named `zPTV..._opt` (starting with `z`, Volume Type `CONTROL`), so `PTV*` will **never** accidentally pull them in.
 
 **Examples:**
 ```text
@@ -189,7 +186,7 @@ BODY = BODY - NS_Wires [High_Resolution=false]
 
 ## 4. Built-In One-Word Shortcuts
 
-### 4.1 `autocropptv` — Automatic Multi-Dose PTV Cropping (SIB Plans)
+### 4.1 `autocrop` — Automatic Multi-Dose PTV Cropping (SIB Plans)
 
 Automatically crops lower-dose PTVs away from higher-dose PTVs with a falloff buffer so your optimizer doesn't fight overlapping targets.
 
@@ -205,12 +202,12 @@ You can pick one of three dose falloff settings (`0`, `1`, or `2`):
 
 | What to type | Dose Gradient | Crop Behavior |
 | --- | --- | --- |
-| **`autocropptv`** or **`autocropptv(2)`** or **`autocropptv(dose_gradient = 2)`** | **8% per mm** *(Default)* | Tighter crop (smaller gap between PTVs) |
-| **`autocropptv(1)`** or **`autocropptv(dose_gradient = 1)`** | **6% per mm** | Medium crop |
-| **`autocropptv(0)`** or **`autocropptv(dose_gradient = 0)`** | **4% per mm** | Wider crop (larger gap between PTVs) |
+| **`autocrop`** or **`autocrop(2)`** or **`autocrop(dose_gradient = 2)`** | **8% per mm** *(Default)* | Tighter crop (smaller gap between PTVs) |
+| **`autocrop(1)`** or **`autocrop(dose_gradient = 1)`** | **6% per mm** | Medium crop |
+| **`autocrop(0)`** or **`autocrop(dose_gradient = 0)`** | **4% per mm** | Wider crop (larger gap between PTVs) |
 
 #### How It Works (Example)
-Suppose your patient has four targets: `PTV5660_HN`, `PTV6000_HN`, `PTV6000_ENT`, and `PTV7000_HN`, and you type `autocropptv`:
+Suppose your patient has four targets: `PTV5660_HN`, `PTV6000_HN`, `PTV6000_ENT`, and `PTV7000_HN`, and you type `autocrop`:
 
 1. **Combines same-dose PTVs:** `PTV6000_HN` and `PTV6000_ENT` both have `6000 cGy`, so they are merged together into one `6000 cGy` target level.
 2. **Calculates the buffer margin** from each higher dose level (`HighDose`) to each lower dose level (`LowDose`):
@@ -248,7 +245,34 @@ If `1` already exists, all three automatically move up together to `2`, `3`, etc
 
 ---
 
-### 4.3 `srs_wire` — SRS Mask / Skin Wire Removal
+### 4.3 `isodose` — Convert Plan Isodose Levels to Structures
+
+Creates one or more isodose structures directly from your open plan's calculated dose.
+
+> **Requirement:** A **Plan with calculated dose** must be open in Eclipse.
+
+- **Relative dose (`%`):** uses Eclipse's relative plan dose (e.g., `100%`, `105%`, `50%`).
+- **Absolute dose (`cGy` or `Gy`):** uses absolute plan dose (e.g., `3200cGy`, `25.45Gy`).
+- **Default naming (standalone):** `D100%`, `D3200cGy`, `D2500cGy` (`Gy` is normalized to `cGy`). If that name already exists, it automatically adds a number (`D100%1`, `D2500cGy1`, etc.).
+- **Custom naming or inline formulas:** put `NewName =` in front to choose your own name (replaces directly if it exists), or combine `isodose(...)` inside formulas.
+
+```text
+# Default 100% isodose -> D100% (or D100%1 if it exists)
+isodose
+
+# Multiple isodose levels in one line
+isodose(50%, 95%, 100%, 105%)
+isodose(3200cGy)
+isodose(25.45Gy) [Color=Red, High_Resolution=true]
+
+# Assign a custom name or use inside a formula
+dose_100%abc = isodose
+Hotspot = isodose(105%) & PTV
+```
+
+---
+
+### 4.4 `srs_wire` — SRS Mask / Skin Wire Removal
 
 Finds high-density fiducial wires near the skin on Brain SRS CT scans, builds a combined body contour for planning, and removes the wires from `BODY`.
 
@@ -266,7 +290,7 @@ Just type **`srs_wire`**. It automatically does three things:
 ### Head & Neck SIB Setup
 ```text
 # Auto-crop PTV5660 and PTV6000 away from higher doses
-autocropptv(2)
+autocrop(2)
 
 # Build optimization OARs cropped 3 mm from all PTVs
 zParotid_L_opt = Parotid_L - (PTV* + 3mm)
@@ -308,7 +332,11 @@ CI(PTV_SRS, 20Gy)
 | `Structure '...' was not found` | Check spelling, or put quotes around names with spaces (e.g., `"Spinal Cord"`). |
 | `Structure '...' is empty` | That structure has no contours drawn yet in Eclipse. |
 | `exceeds Eclipse's 16-character limit` | Shorten the new structure name on the left side of `=` to 16 characters or fewer. |
-| `dose_gradient (...) must be 0, 1, or 2` | Use `autocropptv(0)` (4%), `autocropptv(1)` (6%), or `autocropptv(2)` (8%), or plain `autocropptv`. |
-| `Only one PTV dose level ... was found` | `autocropptv` needs at least two different PTV dose levels named like `PTV7000_HN` and `PTV5660_HN`. |
-| `No open plan with a calculated dose` | `CI` needs an open plan that already has calculated 3D dose. |
+| `dose_gradient (...) must be 0, 1, or 2` | Use `autocrop(0)` (4%), `autocrop(1)` (6%), or `autocrop(2)` (8%), or plain `autocrop`. |
+| `Only one PTV dose level ... was found` | `autocrop` needs at least two different PTV dose levels named like `PTV7000_HN` and `PTV5660_HN`. |
+| `No open plan with a calculated dose` | `isodose` and `CI` need an open plan that already has calculated 3D dose. |
 | `[Warning: resulting volume is empty]` | The calculation worked, but nothing was left after cropping/intersecting (for example, `PTV` completely covered that OAR). |
+
+---
+
+> **Disclaimer:** This tool is provided **"AS IS"** under the MIT License without warranty of any kind. It is not a medical device. Users are solely responsible for reviewing and verifying all generated structures and contours prior to any clinical use.

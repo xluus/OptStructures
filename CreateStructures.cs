@@ -414,7 +414,11 @@ Built-in Commands:
                 autocrop(dose_gradient = 1)
 
   srs_wire      Extract Brain skin wires (NS_Wires, Body_Identify, update BODY)
-                srs_wire";
+                srs_wire
+
+Disclaimer:
+  Provided ""AS IS"" under the MIT License without warranty. Not a medical device.
+  Users are solely responsible for verifying all generated structures before clinical use.";
         }
 
         private void ShowSummaryWindow(ExecutionReport report)
