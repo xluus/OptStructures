@@ -1,15 +1,15 @@
-# CreateStructures
+# OptStructures
 
-Writeable C# / WPF ESAPI binary plug-in (`CreateStructures.esapi.dll`, `v1.2.0.0`) for **Varian ARIA v18.1 / Eclipse ESAPI v18.0** (.NET Framework 4.8, `x64`). Generates and modifies structures from multi-line clinical formulas and built-in commands via a minimal popup UI.
+Writeable C# / WPF ESAPI binary plug-in (`OptStructures.esapi.dll`, `v1.2.0.0`) for **Varian ARIA v18.1 / Eclipse ESAPI v18.0** (.NET Framework 4.8, `x64`), built specifically for dosimetrists to generate and modify planning/optimization structures from multi-line clinical formulas and built-in commands via a keyboard-first popup UI.
 
 > **For Dosimetrists & Clinical Users:** See the plain-language step-by-step [Dosimetrist User Guide](DOSIMETRIST_GUIDE.md) (no coding background needed).
 
 ## Building & Testing on Windows (Visual Studio Community)
 
-1. Open `CreateStructures.sln` in **Visual Studio Community** (do not use *Open a local folder*).
-2. Select `Debug | x64` or `Release | x64` (configured in `CreateStructures.csproj` with ESAPI references pointing to `C:\Program Files\Varian\RTM\18.1\esapi\API\`).
-3. Build (`Ctrl+Shift+B`) to produce `bin\x64\Debug\CreateStructures.esapi.dll` or `bin\x64\Release\CreateStructures.esapi.dll`.
-4. To run unit tests (`CreateStructures.Tests`), set **Test → Processor Architecture for AnyCPU Projects → x64** and click **Run All** in **Test Explorer** (`Ctrl+E, T`).
+1. Open `OptStructures.sln` in **Visual Studio Community** (do not use *Open a local folder*).
+2. Select `Debug | x64` or `Release | x64` (configured in `OptStructures.csproj` with ESAPI references pointing to `C:\Program Files\Varian\RTM\18.1\esapi\API\`).
+3. Build (`Ctrl+Shift+B`) to produce `bin\x64\Debug\OptStructures.esapi.dll` or `bin\x64\Release\OptStructures.esapi.dll`.
+4. To run unit tests (`OptStructures.Tests`), set **Test → Processor Architecture for AnyCPU Projects → x64** and click **Run All** in **Test Explorer** (`Ctrl+E, T`).
 
 ## Quick Reference
 
@@ -17,19 +17,25 @@ Writeable C# / WPF ESAPI binary plug-in (`CreateStructures.esapi.dll`, `v1.2.0.0
 ```text
 NewStructureID = Expression [Code=..., Type=..., Color=..., High_Resolution=...]
 ```
-- **Defaults:** `Code=Control Region`, `Type=CONTROL`, `Color=random`, `High_Resolution=true` when all inputs are PTVs (`DicomType == "PTV"` and ID starting with `"PTV"`), otherwise `false`.
+- **Editor UX:** Starts with 5 active lines (press `↓` anytime to move down or add a new line at the bottom), VS Code–style snippet autocomplete (`Tab`/`Shift+Tab`, `Ctrl+Space` manual trigger, `[...]` option key/value autocomplete, earlier-line `(defined above)` suggestions, contoured structures ranked ahead of `(empty)`), **Templates (`Alt+T` / `@`)**, **Load Last Input** (patient-matched via SHA-256 hash), and **Help**.
+- **Defaults:** `Code=Control Region`, `Type=CONTROL`, `Color=random` (shuffled without repeat per run from 16 CT-visible non-target colors — avoids Gray/Black/White and reserves Red/Orange for targets), `High_Resolution=true` when all inputs are PTVs (`DicomType == "PTV"` and ID starting with `"PTV"`), otherwise `false`. If an existing structure whose name starts with `PTV` is overwritten on the LHS, its current `Color` and `High_Resolution` are preserved unless overridden.
 - **Existing structures:** Formulas, `srs_wire`, and `autocrop` replace existing structures directly without prompting. Standalone `isodose` and `CI` auto-increment their index suffix.
 - **Operators:** `+` (union), `-` (subtraction, requires spaces around `-`), `&` / `&&` (intersection).
-- **Margins & Shells:** `Margin(CTV, 5mm)`, postfix `CTV + 5 mm` / `CTV - 5 mm` (binds tightly before `&`, `+`, `-`), orientation-aware `AsymMargin(CTV, Outer/Inner, L=..., R=..., A=..., P=..., S=..., I=...)`, and `Ring(PTV, inner=0.5cm, outer=2cm)`.
+- **Margins & Shells:** `Margin(CTV, 5mm)`, postfix `CTV + 5 mm` / `CTV - 5 mm` (binds tightly before `&`, `+`, `-`), orientation-aware `AsymMargin(CTV, Outer/Inner, L=..., R=..., A=..., P=..., S=..., I=...)`, and Eclipse Extract Wall–compatible `Ring(BODY, outer=0cm, inner=0.3cm)` / `Ring(PTV, outer=2cm, inner=-0.5cm)` (positional order: `outer, inner`; positive `inner` moves inward).
 - **Wildcards:** `PTV*`, `CTV*`, `GTV*`, `ITV*` (unions all matching non-empty structures).
 
 ### Built-in Commands
-- **`isodose`** — Converts plan isodose levels (relative `%` via `DoseValuePresentation.Relative`, or absolute `cGy`/`Gy` via `DoseValuePresentation.Absolute`) into structures (`D100%`, `D3200cGy`, `D2500cGy`, auto-incrementing on collision). Supports defaults (`isodose` → `100%`), multi-level lists (`isodose(50%, 95%, 100%, 105%)`), explicit assignment (`dose_100%abc = isodose`), and inline use in formulas (`Hotspot = isodose(105%) & PTV`).
-- **`autocrop(dose_gradient = 2)`** — Discrete `dose_gradient` levels: `0` (4%), `1` (6%), `2` (8%, default). Unions same-dose PTVs (`PTVXXXX_Site` / `PTV_XXXX`) and crops each lower dose level from all higher levels into `zPTV<dose>_opt` (`Type=CONTROL`, `High_Resolution=true`), leaving the highest dose uncropped.
-- **`CI(PTV, Dose)`** — Creates synchronized `DXXXXcGyn`, `NS_HDSpilln`, and `NS_CSn` from the active plan's calculated dose.
-- **`srs_wire`** — Extracts high-HU skin wires (`900–30000 HU`) on `Brain` slices (`NS_Wires`), creates `Body_Identify = BODY + NS_Wires`, and updates `BODY = BODY - NS_Wires` at standard resolution.
+- **`isodose(100%)`** — Converts a plan isodose level (1 dose per call; relative `%` via `DoseValuePresentation.Relative`, or absolute `cGy`/`Gy` via `DoseValuePresentation.Absolute`) into a structure (`D100%`, `D3200cGy`, `D2500cGy`, auto-incrementing on collision). Autocomplete lists 4 compact choices: `107%`, `100%`, `95%`, and the active plan's 100% absolute dose (e.g., `5000cGy`). Supports defaults (`isodose` → `100%`), explicit assignment (`dose_100%abc = isodose`), and inline use in formulas (`Hotspot = isodose(105%) & PTV`).
+- **`autocrop(0)`** — Autocomplete offers 3 direct choices: `autocrop(0)` (wide: `4%/mm`, default), `autocrop(1)` (medium: `6%/mm`), and `autocrop(2)` (tight: `8%/mm`); also accepts `4%`/`6%`/`8%` and `gradient = ...`. Unions same-dose PTVs (`PTVXXXX_Site` / `PTV_XXXX`) and crops each lower dose level from all higher levels into `zPTV<dose>_opt` (`Type=CONTROL`, `High_Resolution=true`), leaving the highest dose uncropped.
+- **`CI(PTV=..., Dose=...)`** — Creates synchronized `DXXXXcGyn`, `NS_HDSpilln`, and `NS_CSn` from the active plan's calculated dose.
+- **`srs_wire`** — Extracts high-HU skin wires (`900–30000 HU`) on `Brain` slices (`NS_Wires`, always `High_Resolution=true`), creates `Body_Identify = BODY + NS_Wires`, and updates `BODY = BODY - NS_Wires` at standard resolution.
 
-See [SPEC.md](SPEC.md) for the complete specification.
+### Clinic Templates (Optional Shared Presets)
+- **Simplest setup (zero config):** Copy [OptStructures_templates.example.txt](OptStructures_templates.example.txt) into the **same folder as `OptStructures.esapi.dll`** and rename it to `OptStructures_templates.txt` (gitignored).
+- **Custom/shared folder (optional):** If you prefer storing the templates file in a different shared folder, place a gitignored `OptStructures.config.txt` next to `OptStructures.esapi.dll` (see [OptStructures.config.example.txt](OptStructures.config.example.txt)).
+- Templates load asynchronously in the background (zero UI delay if offline) and can be inserted keyboard-first by typing **`@`** in the editor (e.g., `@` or `@Brain`) or via **`Alt+T`** / the **Templates** dropdown (appends safely on a new line).
+
+See [DOSIMETRIST_GUIDE.md](DOSIMETRIST_GUIDE.md) for clinical examples and [AGENTS.md](AGENTS.md) for developer/ESAPI technical rules.
 
 ## Disclaimer & License
 

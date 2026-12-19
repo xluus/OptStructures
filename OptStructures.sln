@@ -2,9 +2,9 @@ Microsoft Visual Studio Solution File, Format Version 12.00
 # Visual Studio Version 17
 VisualStudioVersion = 17.0.31903.59
 MinimumVisualStudioVersion = 10.0.40219.1
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "CreateStructures", "CreateStructures.csproj", "{8F6B2D4E-5C3A-4E9B-9A1D-7C2E4B6F8A10}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "OptStructures", "OptStructures.csproj", "{8F6B2D4E-5C3A-4E9B-9A1D-7C2E4B6F8A10}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "CreateStructures.Tests", "CreateStructures.Tests\CreateStructures.Tests.csproj", "{2B4E8A9C-7D1F-4F3A-9C6E-1A2B3C4D5E6F}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "OptStructures.Tests", "OptStructures.Tests\OptStructures.Tests.csproj", "{2B4E8A9C-7D1F-4F3A-9C6E-1A2B3C4D5E6F}"
 EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution

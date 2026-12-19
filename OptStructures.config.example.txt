@@ -1,0 +1,10 @@
+# Optional: Copy this file next to OptStructures.esapi.dll and rename it to:
+#   OptStructures.config.txt
+#
+# Point TemplatesPath to your shared clinic templates file (UNC path or local path).
+# Lines starting with '#' or '//' are ignored.
+# If OptStructures.config.txt is absent, OptStructures automatically looks for
+# OptStructures_templates.txt in the same folder as OptStructures.esapi.dll.
+
+TemplatesPath = \\server\share\Eclipse\OptStructures_templates.txt
+

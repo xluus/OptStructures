@@ -1,0 +1,37 @@
+# OptStructures — Shared Clinic Templates Example
+#
+# Copy this file into the same folder as OptStructures.esapi.dll and rename it to:
+#   OptStructures_templates.txt
+# Edit it anytime in Notepad — no recompile is needed when you add or edit templates.
+#
+# Format:
+#   Start each preset with [Template Name] on its own line.
+#   Everything below it until the next [Template Name] is inserted verbatim.
+#   Dosimetrists can trigger templates via keyboard ('@' in the editor or Alt+T)
+#   or from the 'Templates' dropdown in the bottom-left bar.
+
+[H&N SIB]
+# Auto-crop lower-dose PTVs away from higher doses (0=wide 4%/mm, 1=medium 6%/mm, 2=tight 8%/mm)
+autocrop(0)
+zParotid_L_opt = Parotid_L - (PTV* + 3mm)
+zParotid_R_opt = Parotid_R - (PTV* + 3mm)
+zCord_PRV = "Spinal Cord" + 5mm
+zBrainstem_PRV = Brainstem + 3mm
+zRing_Near = Ring(PTV*, outer=5mm, inner=0mm) & BODY
+zRing_Mid = Ring(PTV*, outer=20mm, inner=-5mm) & BODY
+
+[Prostate]
+PTV_Pros = AsymMargin(CTV_Pros, Outer, L=5mm, R=5mm, A=5mm, P=3mm, S=5mm, I=5mm) [Type=PTV]
+zRectum_opt = Rectum - (PTV_Pros + 3mm)
+zBladder_opt = Bladder - (PTV_Pros + 3mm)
+zRing = Ring(PTV_Pros, outer=20mm, inner=-3mm) & BODY
+
+[Brain SRS]
+srs_wire
+zRing_5mm = Ring(PTV*, outer=5mm, inner=0mm) & BODY
+zRing_15mm = Ring(PTV*, outer=15mm, inner=-5mm) & BODY
+CI(PTV=PTV_SRS, Dose=20Gy)
+
+[Skin 3mm]
+Skin = Ring(BODY, outer=0cm, inner=0.3cm) [Color=Yellow]
+
