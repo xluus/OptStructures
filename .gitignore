@@ -431,5 +431,3 @@ docs/
 # Clinic-specific template configuration and presets (keep internal UNC paths out of Git)
 OptStructures.config.txt
 OptStructures_templates.txt
-CreateStructures.config.txt
-CreateStructure_templates.txt
