@@ -1,7 +1,9 @@
 # OptStructures — Shared Clinic Templates Example
 #
-# Copy this file into the same folder as OptStructures.esapi.dll and rename it to:
-#   OptStructures_templates.txt
+# Recommended: Create an OptStructures\ subfolder next to OptStructures.esapi.dll
+# and copy this file there as:
+#   OptStructures\OptStructures_templates.txt
+# (Placing OptStructures_templates.txt directly next to OptStructures.esapi.dll also works as a fallback.)
 # Edit it anytime in Notepad — no recompile is needed when you add or edit templates.
 #
 # Format:

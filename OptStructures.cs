@@ -39,9 +39,9 @@ using Image = VMS.TPS.Common.Model.API.Image;
 //
 // Defaults:
 //   [Code=Control Region, Type=CONTROL, Color=random, High_Resolution=false]
-//   * If the LHS starts with "PTV" (case-insensitive, e.g. PTV3000_Liver, PTV_5400) and the
-//     structure already exists, its existing Color and High_Resolution are preserved unless
-//     explicitly overridden in [ ... ].
+//   * If the LHS structure already exists AND either appears on the RHS (self-update, e.g.
+//     BODY = BODY - NS_Wires, Brainstem = Brainstem - PTV) or starts with "PTV" (case-insensitive),
+//     its existing Color, Type, and High_Resolution are preserved unless explicitly overridden in [ ... ].
 //   * Otherwise, if all input structures in a formula are PTVs (DicomType == "PTV" and
 //     name starting with "PTV", case-insensitive), High_Resolution defaults to true.
 //   * Random color palette (16 CT-visible non-target colors — avoids Gray/Black/White
@@ -77,8 +77,10 @@ using Image = VMS.TPS.Common.Model.API.Image;
 //
 // Built-in Commands:
 //   srs_wire
-//     Creates NS_Wires [Type=CONTROL, Color=DeepSkyBlue, High_Resolution=true] (900-30000 HU, >=2 px,
-//     inside skin ring BODY+5mm - BODY-3mm on Brain slices), Body_Identify = BODY + NS_Wires
+//     Uses 3D Seed-and-Grow connected-component tracking inside skin ring BODY+5mm - BODY-3mm
+//     (900-30000 HU, >=2 px/slice; scans Brain +2.5cm sup / -12cm inf, or top 26cm of BODY if Brain is absent)
+//     to extract the single continuous open-face SRS wire loop into NS_Wires
+//     [Type=CONTROL, Color=DeepSkyBlue, High_Resolution=true], creates Body_Identify = BODY + NS_Wires
 //     [Type=Organ, Color=Brown, High_Resolution=true], and updates BODY = BODY - NS_Wires [High_Resolution=false].
 //
 //   autocrop(4%)
@@ -141,7 +143,7 @@ namespace VMS.TPS
 {
     public class Script
     {
-        private const int MaxStructureIdLength = 16;
+        private const int MaxStructureIdLength = 64;
 
         private const string CiHighDoseSpillBaseName = "NS_HDSpill";
         private const string CiColdspotBaseName = "NS_CS";
@@ -383,18 +385,31 @@ namespace VMS.TPS
         // =========================================================================
         // 0b. Shared Clinic Templates Loader (Config File + Async Background Load)
         // =========================================================================
+        internal const string SupportSubfolderName = "OptStructures";
         internal const string TemplatesConfigFileName = "OptStructures.config.txt";
         internal const string DefaultTemplatesFileName = "OptStructures_templates.txt";
 
-        internal static string ResolveTemplatesFilePath(string baseDirectory)
+        internal static List<string> ResolveTemplatesFilePaths(string baseDirectory)
         {
-            if (string.IsNullOrWhiteSpace(baseDirectory)) return null;
+            List<string> results = new List<string>();
+            if (string.IsNullOrWhiteSpace(baseDirectory)) return results;
 
-            string configPath = Path.Combine(baseDirectory, TemplatesConfigFileName);
-            try
+            string supportDir = Path.Combine(baseDirectory, SupportSubfolderName);
+            string[] configCandidates = new[]
             {
-                if (File.Exists(configPath))
+                Path.Combine(supportDir, TemplatesConfigFileName),
+                Path.Combine(baseDirectory, TemplatesConfigFileName)
+            };
+
+            foreach (string configPath in configCandidates)
+            {
+                try
                 {
+                    if (!File.Exists(configPath)) continue;
+
+                    string configDir = Path.GetDirectoryName(configPath) ?? baseDirectory;
+                    HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
                     foreach (string rawLine in File.ReadAllLines(configPath, Encoding.UTF8))
                     {
                         string line = rawLine.Trim();
@@ -421,19 +436,99 @@ namespace VMS.TPS
 
                         if (!string.IsNullOrWhiteSpace(pathValue))
                         {
-                            return Path.IsPathRooted(pathValue)
+                            string resolved = Path.IsPathRooted(pathValue)
                                 ? pathValue
-                                : Path.GetFullPath(Path.Combine(baseDirectory, pathValue));
+                                : Path.GetFullPath(Path.Combine(configDir, pathValue));
+                            if (seen.Add(resolved))
+                            {
+                                results.Add(resolved);
+                            }
                         }
                     }
+
+                    if (results.Count > 0)
+                        return results;
+                }
+                catch
+                {
+                    // Fall back to next candidate if config cannot be read
                 }
             }
-            catch
+
+            string subTemplates = Path.Combine(supportDir, DefaultTemplatesFileName);
+            if (File.Exists(subTemplates))
             {
-                // Fall back to default file next to DLL if config cannot be read
+                results.Add(subTemplates);
+                return results;
             }
 
-            return Path.Combine(baseDirectory, DefaultTemplatesFileName);
+            string rootTemplates = Path.Combine(baseDirectory, DefaultTemplatesFileName);
+            if (File.Exists(rootTemplates))
+            {
+                results.Add(rootTemplates);
+                return results;
+            }
+
+            results.Add(subTemplates);
+            return results;
+        }
+
+        internal static string ResolveTemplatesFilePath(string baseDirectory)
+        {
+            List<string> paths = ResolveTemplatesFilePaths(baseDirectory);
+            return paths.Count > 0 ? paths[0] : null;
+        }
+
+        internal static string FormatTemplateSourceLabel(string filePath)
+        {
+            if (string.IsNullOrWhiteSpace(filePath)) return "file";
+            string name = Path.GetFileNameWithoutExtension(filePath) ?? string.Empty;
+            string stripped = Regex.Replace(name, @"(?:[_\-\s]+templates?)$", string.Empty, RegexOptions.IgnoreCase).Trim();
+            return !string.IsNullOrWhiteSpace(stripped) ? stripped : name.Trim();
+        }
+
+        internal static List<TemplatePreset> MergeTemplatePresetSources(List<Tuple<string, List<TemplatePreset>>> sources)
+        {
+            List<TemplatePreset> merged = new List<TemplatePreset>();
+            if (sources == null || sources.Count == 0) return merged;
+
+            // Count occurrences of each template name across all files (case-insensitive)
+            Dictionary<string, int> nameCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            foreach (var src in sources)
+            {
+                if (src == null || src.Item2 == null) continue;
+                foreach (TemplatePreset preset in src.Item2)
+                {
+                    if (preset == null || string.IsNullOrWhiteSpace(preset.Name)) continue;
+                    nameCounts.TryGetValue(preset.Name, out int c);
+                    nameCounts[preset.Name] = c + 1;
+                }
+            }
+
+            // Keep all templates in order; disambiguate duplicate names with their source file label
+            Dictionary<string, int> finalNameCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            foreach (var src in sources)
+            {
+                if (src == null || src.Item2 == null) continue;
+                string sourceLabel = FormatTemplateSourceLabel(src.Item1);
+
+                foreach (TemplatePreset preset in src.Item2)
+                {
+                    if (preset == null || string.IsNullOrWhiteSpace(preset.Name)) continue;
+                    bool isDuplicate = nameCounts.TryGetValue(preset.Name, out int count) && count > 1;
+                    string candidateName = isDuplicate && !string.IsNullOrWhiteSpace(sourceLabel)
+                        ? $"{preset.Name} ({sourceLabel})"
+                        : preset.Name;
+
+                    finalNameCounts.TryGetValue(candidateName, out int seenCount);
+                    finalNameCounts[candidateName] = seenCount + 1;
+                    string finalName = seenCount == 0 ? candidateName : $"{candidateName} #{seenCount + 1}";
+
+                    merged.Add(new TemplatePreset { Name = finalName, Body = preset.Body });
+                }
+            }
+
+            return merged;
         }
 
         internal static List<TemplatePreset> ParseTemplatesText(string content)
@@ -497,12 +592,45 @@ namespace VMS.TPS
                     baseDir = !string.IsNullOrWhiteSpace(asmLocation) ? Path.GetDirectoryName(asmLocation) : null;
                 }
 
-                string templatePath = ResolveTemplatesFilePath(baseDir);
-                if (string.IsNullOrWhiteSpace(templatePath) || !File.Exists(templatePath))
+                List<string> templatePaths = ResolveTemplatesFilePaths(baseDir);
+                if (templatePaths == null || templatePaths.Count == 0)
                     return new List<TemplatePreset>();
 
-                string content = File.ReadAllText(templatePath, Encoding.UTF8);
-                return ParseTemplatesText(content);
+                if (templatePaths.Count == 1)
+                {
+                    string singlePath = templatePaths[0];
+                    if (string.IsNullOrWhiteSpace(singlePath) || !File.Exists(singlePath))
+                        return new List<TemplatePreset>();
+
+                    string content = File.ReadAllText(singlePath, Encoding.UTF8);
+                    List<TemplatePreset> parsed = ParseTemplatesText(content);
+                    return MergeTemplatePresetSources(new List<Tuple<string, List<TemplatePreset>>>
+                    {
+                        Tuple.Create(singlePath, parsed)
+                    });
+                }
+
+                // Read multiple template files in parallel off the UI thread while preserving config order
+                var slots = new Tuple<string, List<TemplatePreset>>[templatePaths.Count];
+                Parallel.For(0, templatePaths.Count, idx =>
+                {
+                    string path = templatePaths[idx];
+                    try
+                    {
+                        if (!string.IsNullOrWhiteSpace(path) && File.Exists(path))
+                        {
+                            string content = File.ReadAllText(path, Encoding.UTF8);
+                            slots[idx] = Tuple.Create(path, ParseTemplatesText(content));
+                        }
+                    }
+                    catch
+                    {
+                        // Skip unreachable/unreadable file without blocking remaining template files
+                    }
+                });
+
+                List<Tuple<string, List<TemplatePreset>>> loadedSources = slots.Where(s => s != null && s.Item2 != null && s.Item2.Count > 0).ToList();
+                return MergeTemplatePresetSources(loadedSources);
             }
             catch
             {
@@ -759,24 +887,7 @@ namespace VMS.TPS
                     }
                 }
 
-                entries.Sort((a, b) => string.Compare(a.Item1, b.Item1, StringComparison.OrdinalIgnoreCase));
-
-                foreach (Tuple<string, bool> entry in entries)
-                {
-                    string id = entry.Item1;
-                    bool hasSegment = entry.Item2;
-                    bool needsQuotes = id.Any(char.IsWhiteSpace) || char.IsDigit(id[0]) || id[0] == '.';
-                    string insertText = needsQuotes ? $"\"{id}\"" : id;
-                    string displayText = !hasSegment ? $"{id}  (empty)" : id;
-                    items.Add(new AutocompleteItem
-                    {
-                        MatchText = id,
-                        InsertText = insertText,
-                        DisplayText = displayText,
-                        HideOnExactMatch = true,
-                        IsEmptyStructure = !hasSegment
-                    });
-                }
+                AddStructureAutocompleteItems(items, entries);
             }
 
             double? plan100PercentCgy = null;
@@ -805,6 +916,31 @@ namespace VMS.TPS
             string singlePtvId = (ptvCandidateIds.Count == 1) ? ptvCandidateIds[0] : null;
             AddBuiltInAutocompleteItems(items, plan100PercentCgy, singlePtvId);
             return items;
+        }
+
+        internal static void AddStructureAutocompleteItems(List<AutocompleteItem> items, IEnumerable<Tuple<string, bool>> structureEntries)
+        {
+            if (items == null || structureEntries == null) return;
+
+            List<string> contouredIds = structureEntries
+                .Where(e => e != null && e.Item2 && !string.IsNullOrWhiteSpace(e.Item1))
+                .Select(e => e.Item1)
+                .ToList();
+
+            contouredIds.Sort((a, b) => string.Compare(a, b, StringComparison.OrdinalIgnoreCase));
+
+            foreach (string id in contouredIds)
+            {
+                bool needsQuotes = id.Any(char.IsWhiteSpace) || char.IsDigit(id[0]) || id[0] == '.';
+                string insertText = needsQuotes ? $"\"{id}\"" : id;
+                items.Add(new AutocompleteItem
+                {
+                    MatchText = id,
+                    InsertText = insertText,
+                    DisplayText = id,
+                    HideOnExactMatch = true
+                });
+            }
         }
 
         internal static AutocompleteItem CreateSnippetAutocompleteItem(
@@ -1316,8 +1452,7 @@ namespace VMS.TPS
                                     MatchText = lhs,
                                     InsertText = needsQuotes ? $"\"{lhs}\"" : lhs,
                                     DisplayText = $"{lhs}  (defined above)",
-                                    HideOnExactMatch = true,
-                                    IsEmptyStructure = false
+                                    HideOnExactMatch = true
                                 });
                             }
                         }
@@ -1427,10 +1562,6 @@ namespace VMS.TPS
 
         private static int CompareAutocompleteItems(AutocompleteItem a, AutocompleteItem b)
         {
-            // Rank contoured structures & built-ins ahead of (empty) structures
-            int emptyCmp = a.IsEmptyStructure.CompareTo(b.IsEmptyStructure);
-            if (emptyCmp != 0) return emptyCmp;
-
             string keyA = !string.IsNullOrEmpty(a.SortGroup) ? a.SortGroup : a.MatchText;
             string keyB = !string.IsNullOrEmpty(b.SortGroup) ? b.SortGroup : b.MatchText;
             int cmp = string.Compare(keyA, keyB, StringComparison.OrdinalIgnoreCase);
@@ -2033,7 +2164,7 @@ Operators & Functions:
 Options (defaults: Code=Control Region, Type=CONTROL, Color=random):
   NS_Ring = Ring(PTV, outer=2cm, inner=-0.5cm) & BODY [Code=Ring, Type=CONTROL, Color=Magenta, High_Resolution=false]
   optOAR = OAR - (PTV + 5mm) [Type=Avoidance]
-  (Existing structures starting with 'PTV' keep their current Color and High_Resolution unless overridden.)
+  (If the LHS structure already exists and appears on the RHS — e.g. BODY = BODY - NS_Wires — or starts with 'PTV', its current Color, Type, and High_Resolution are preserved unless overridden.)
 
 Built-in Commands:
   isodose       Convert a plan isodose level to a structure (default: 100%, 1 dose per line)
@@ -2053,10 +2184,10 @@ Built-in Commands:
                 autocrop(1)   # medium: 6%/mm
                 autocrop(2)   # tight: 8%/mm
 
-  srs_wire      Extract Brain skin wires (NS_Wires [HighRes], Body_Identify, update BODY)
+  srs_wire      Extract SRS open-face mask wire via 3D connected-component tracking (NS_Wires [HighRes], Body_Identify, update BODY)
                 srs_wire
 
-Clinic Templates (when OptStructures_templates.txt is placed next to OptStructures.esapi.dll, or configured via OptStructures.config.txt):
+Clinic Templates (place OptStructures_templates.txt or OptStructures.config.txt in OptStructures\ next to OptStructures.esapi.dll):
   Type '@' (e.g., '@', '@Brain') to insert a template from the keyboard autocomplete list,
   or press Alt+T / click 'Templates' in the bottom-left bar to append a site preset.
 
@@ -2276,20 +2407,24 @@ Disclaimer:
                 throw new InvalidOperationException($"Formula for '{targetId}' uses isodose, which requires an open plan with a calculated dose.");
 
             Structure existing = FindStructureById(ss, targetId, cache);
+            bool lhsAppearsOnRhs = existing != null &&
+                referencedInputs.Any(s => ReferenceEquals(s, existing) || s.Id.Equals(existing.Id, StringComparison.OrdinalIgnoreCase));
 
-            // Default High_Resolution:
-            //   1. Explicit [High_Resolution=...] always wins.
-            //   2. If LHS starts with "PTV" and already exists, keep existing High_Resolution & Color.
-            //   3. Otherwise, true if all input structures are PTVs (and no isodose operand); else false.
+            // Default High_Resolution / Color / Type preservation:
+            //   1. Explicit [High_Resolution=...], [Color=...], [Type=...] always win.
+            //   2. If LHS already exists and either appears on the RHS (self-update, e.g. BODY = BODY - NS_Wires)
+            //      or starts with "PTV", preserve its existing High_Resolution, Color, and Type.
+            //   3. Otherwise, High_Resolution defaults to true if all inputs are PTVs (and no isodose operand); else false.
             bool allInputsArePtv = !hasIsodoseInput && referencedInputs.All(IsPtvStructure);
             bool targetHighRes = ResolveTargetHighResolution(
                 options.HighResolution,
                 existing != null,
                 existing != null && existing.IsHighResolution,
                 targetId,
-                allInputsArePtv);
-            bool preserveExistingPtv = existing != null && IsPtvNamedId(targetId);
-            bool preserveExistingColor = ShouldPreserveExistingColor(existing != null, targetId, options.ColorExplicit);
+                allInputsArePtv,
+                lhsAppearsOnRhs);
+            bool preserveExistingColor = ShouldPreserveExistingColor(existing != null, targetId, options.ColorExplicit, lhsAppearsOnRhs);
+            bool preserveExistingType = ShouldPreserveExistingType(existing != null, targetId, options.TypeExplicit, lhsAppearsOnRhs);
 
             List<Structure> tempExtraStructures = new List<Structure>();
             Structure selfOverwriteSnapshot = null;
@@ -2298,9 +2433,9 @@ Disclaimer:
             {
                 SegmentVolume resultVolume = EvaluateAst(ast, context, ss, targetHighRes, cache, tempExtraStructures);
 
-                if (existing != null && referencedInputs.Contains(existing))
+                if (lhsAppearsOnRhs)
                 {
-                    string desiredType = options.TypeExplicit ? options.DicomType : (preserveExistingPtv ? existing.DicomType : "CONTROL");
+                    string desiredType = options.TypeExplicit ? options.DicomType : (preserveExistingType ? existing.DicomType : "CONTROL");
                     bool willDeleteExisting =
                         (existing.IsHighResolution && !targetHighRes) ||
                         (options.TypeExplicit && !existing.DicomType.Equals(desiredType, StringComparison.OrdinalIgnoreCase));
@@ -2321,7 +2456,7 @@ Disclaimer:
                     cache,
                     out string prepError,
                     preserveExistingColor: preserveExistingColor,
-                    preserveExistingType: preserveExistingPtv);
+                    preserveExistingType: preserveExistingType);
                 if (target == null)
                 {
                     report.Failed.Add($"'{targetId}': {prepError}");
@@ -2348,23 +2483,42 @@ Disclaimer:
                    structureId.Trim().StartsWith("PTV", StringComparison.OrdinalIgnoreCase);
         }
 
+        internal static bool ShouldPreserveExistingProperties(bool existingExists, string targetId, bool lhsAppearsOnRhs)
+        {
+            return existingExists && (lhsAppearsOnRhs || IsPtvNamedId(targetId));
+        }
+
         internal static bool ResolveTargetHighResolution(
             bool? explicitHighRes,
             bool existingExists,
             bool existingIsHighRes,
             string targetId,
-            bool defaultHighRes)
+            bool defaultHighRes,
+            bool lhsAppearsOnRhs = false)
         {
             if (explicitHighRes.HasValue)
                 return explicitHighRes.Value;
-            if (existingExists && IsPtvNamedId(targetId))
+            if (ShouldPreserveExistingProperties(existingExists, targetId, lhsAppearsOnRhs))
                 return existingIsHighRes;
             return defaultHighRes;
         }
 
-        internal static bool ShouldPreserveExistingColor(bool existingExists, string targetId, bool colorExplicit)
+        internal static bool ShouldPreserveExistingColor(
+            bool existingExists,
+            string targetId,
+            bool colorExplicit,
+            bool lhsAppearsOnRhs = false)
         {
-            return existingExists && !colorExplicit && IsPtvNamedId(targetId);
+            return !colorExplicit && ShouldPreserveExistingProperties(existingExists, targetId, lhsAppearsOnRhs);
+        }
+
+        internal static bool ShouldPreserveExistingType(
+            bool existingExists,
+            string targetId,
+            bool typeExplicit,
+            bool lhsAppearsOnRhs = false)
+        {
+            return !typeExplicit && ShouldPreserveExistingProperties(existingExists, targetId, lhsAppearsOnRhs);
         }
 
         private static string FormatAssignedColorLabel(StructureOptions options, bool preservedExisting)
@@ -3193,49 +3347,80 @@ Disclaimer:
                 return;
             }
 
-            // Locate Brain: exact ID "Brain" (case-insensitive)
+            // Locate Brain (exact ID, case-insensitive) as the 3D seed zone for the open-face wire loop.
+            // Uses coarse-to-fine slice probing (~35 calls instead of 300+) to find exact S/I bounds quickly.
+            // If Brain is absent/empty, fall back gracefully to scanning the top 260 mm of BODY (head + chin).
             Structure brain = FindStructureById(ss, "Brain", cache);
-            if (brain == null || !brain.HasSegment || brain.IsEmpty)
-            {
-                report.Failed.Add("[srs_wire] -> Required non-empty structure 'Brain' (exact ID, case-insensitive) was not found.");
-                return;
-            }
+            int brainMinZ = -1;
+            int brainMaxZ = -1;
+            bool hasBrainSeed = brain != null && brain.HasSegment && !brain.IsEmpty &&
+                                TryFindContouredSliceRange(brain, image.ZSize, out brainMinZ, out brainMaxZ);
 
-            // Determine S/I slice indices where Brain has contours
-            List<int> brainSlices = new List<int>();
-            for (int z = 0; z < image.ZSize; z++)
+            int scanMinZ;
+            int scanMaxZ;
+            double zDirZ = !double.IsNaN(image.ZDirection.z) ? image.ZDirection.z : 1.0;
+
+            if (hasBrainSeed)
             {
-                VVector[][] brainContours = brain.GetContoursOnImagePlane(z);
-                if (brainContours != null && brainContours.Length > 0)
+                // Extend generously superior (+25 mm) and inferior (-120 mm) of Brain so the wire is never
+                // cut off across the nose/mouth/chin regardless of head flexion or extension.
+                ComputeSrsWireScanRange(
+                    image.ZSize,
+                    image.ZRes,
+                    zDirZ,
+                    brainMinZ,
+                    brainMaxZ,
+                    superiorPadMm: 25.0,
+                    inferiorPadMm: 120.0,
+                    out scanMinZ,
+                    out scanMaxZ);
+            }
+            else
+            {
+                if (!TryFindContouredSliceRange(body, image.ZSize, out int bodyMinZ, out int bodyMaxZ))
                 {
-                    brainSlices.Add(z);
+                    report.Failed.Add("[srs_wire] -> Structure 'BODY' has no contours on any image slice.");
+                    return;
                 }
+
+                double safeZRes = Math.Abs(image.ZRes) > 1e-6 ? Math.Abs(image.ZRes) : 1.0;
+                int headHeightSlices = (int)Math.Ceiling(260.0 / safeZRes);
+                if (zDirZ >= 0.0)
+                {
+                    scanMaxZ = bodyMaxZ;
+                    scanMinZ = Math.Max(bodyMinZ, bodyMaxZ - headHeightSlices);
+                }
+                else
+                {
+                    scanMinZ = bodyMinZ;
+                    scanMaxZ = Math.Min(bodyMaxZ, bodyMinZ + headHeightSlices);
+                }
+                report.Notices.Add("[srs_wire] Structure 'Brain' was not found; tracked the primary SRS wire loop across the superior 26 cm of BODY.");
             }
 
-            if (brainSlices.Count == 0)
-            {
-                report.Failed.Add("[srs_wire] -> Structure 'Brain' has no contours on any image slice.");
-                return;
-            }
-
-            // Build skin surface shell Ring(BODY, outer=0.5cm, inner=0.3cm) = BODY.Margin(+5mm) - BODY.Margin(-3mm)
-            Structure tempSkinRing = CreateTempStructure(ss, body.IsHighResolution, cache);
+            // Fast 2D BODY skin-band extraction (+5 mm outside to -3 mm inside BODY per slice):
+            // Avoids slow full-3D ESAPI BODY.Margin(+5mm) / BODY.Margin(-3mm) / Sub() operations.
             Dictionary<int, List<TracedPolygon>> wirePolygonsBySlice = new Dictionary<int, List<TracedPolygon>>();
+            int totalCandidateBlobs = 0;
+            int keptWireBlobs = 0;
+            ImageGeometry geom = new ImageGeometry(image);
+            const double SkinOuterMm = 5.0;
+            const double SkinInnerMm = 3.0;
 
-            try
             {
-                tempSkinRing.SegmentVolume = body.Margin(5.0).Sub(body.Margin(-3.0));
-
-                ImageGeometry geom = new ImageGeometry(image);
                 int xSize = image.XSize;
                 int ySize = image.YSize;
+                double safeXRes = Math.Abs(geom.XRes) > 1e-6 ? Math.Abs(geom.XRes) : 1.0;
+                double safeYRes = Math.Abs(geom.YRes) > 1e-6 ? Math.Abs(geom.YRes) : 1.0;
+                int padXPx = (int)Math.Ceiling(SkinOuterMm / safeXRes) + 1;
+                int padYPx = (int)Math.Ceiling(SkinOuterMm / safeYRes) + 1;
+
                 int[,] voxelBuffer = new int[xSize, ySize];
                 bool[,] mask = new bool[xSize, ySize];
                 bool[,] visited = new bool[xSize, ySize];
                 bool[,] filtered = new bool[xSize, ySize];
                 List<int> hitPixels = new List<int>(256);
-                List<int> keptPixels = new List<int>(256);
-                List<double> scanIntersections = new List<double>(32);
+                List<WireBlob2D> allBlobs = new List<WireBlob2D>(256);
 
                 // Cache linear voxel -> HU mapping once (avoids millions of ESAPI interop calls inside pixel loop)
                 double hu0 = image.VoxelToDisplayValue(0);
@@ -3254,17 +3439,17 @@ Disclaimer:
                 }
                 Dictionary<int, double> huCache = isLinearHu ? null : new Dictionary<int, double>();
 
-                foreach (int z in brainSlices)
+                for (int z = scanMinZ; z <= scanMaxZ; z++)
                 {
-                    VVector[][] ringContours = tempSkinRing.GetContoursOnImagePlane(z);
-                    if (ringContours == null || ringContours.Length == 0) continue;
+                    VVector[][] bodyContours = body.GetContoursOnImagePlane(z);
+                    if (bodyContours == null || bodyContours.Length == 0) continue;
 
-                    List<Point[]> pixelPolys = new List<Point[]>(ringContours.Length);
-                    List<Rect> polyBounds = new List<Rect>(ringContours.Length);
+                    List<Point[]> bodyPolys = new List<Point[]>(bodyContours.Length);
+                    List<Rect> bodyBounds = new List<Rect>(bodyContours.Length);
                     double minPx = double.MaxValue, maxPx = double.MinValue;
                     double minPy = double.MaxValue, maxPy = double.MinValue;
 
-                    foreach (VVector[] contour in ringContours)
+                    foreach (VVector[] contour in bodyContours)
                     {
                         if (contour == null || contour.Length < 3) continue;
                         Point[] pts = new Point[contour.Length];
@@ -3283,70 +3468,59 @@ Disclaimer:
                         if (pMaxX > maxPx) maxPx = pMaxX;
                         if (pMinY < minPy) minPy = pMinY;
                         if (pMaxY > maxPy) maxPy = pMaxY;
-                        pixelPolys.Add(pts);
-                        polyBounds.Add(new Rect(pMinX, pMinY, Math.Max(0, pMaxX - pMinX), Math.Max(0, pMaxY - pMinY)));
+                        bodyPolys.Add(pts);
+                        bodyBounds.Add(new Rect(pMinX, pMinY, Math.Max(0, pMaxX - pMinX), Math.Max(0, pMaxY - pMinY)));
                     }
 
-                    if (pixelPolys.Count == 0) continue;
+                    if (bodyPolys.Count == 0) continue;
 
-                    int xMin = Math.Max(0, (int)Math.Floor(minPx) - 1);
-                    int xMax = Math.Min(xSize - 1, (int)Math.Ceiling(maxPx) + 1);
-                    int yMin = Math.Max(0, (int)Math.Floor(minPy) - 1);
-                    int yMax = Math.Min(ySize - 1, (int)Math.Ceiling(maxPy) + 1);
+                    BodyEdge2D[] bodyEdges = BuildBodyEdges(bodyPolys, safeXRes, safeYRes);
+                    if (bodyEdges.Length == 0) continue;
+
+                    int xMin = Math.Max(0, (int)Math.Floor(minPx) - padXPx);
+                    int xMax = Math.Min(xSize - 1, (int)Math.Ceiling(maxPx) + padXPx);
+                    int yMin = Math.Max(0, (int)Math.Floor(minPy) - padYPx);
+                    int yMax = Math.Min(ySize - 1, (int)Math.Ceiling(maxPy) + padYPx);
 
                     image.GetVoxels(z, voxelBuffer);
                     hitPixels.Clear();
 
-                    // Scanline even-odd rasterization: inspects ONLY pixels inside the skin ring (skips skull interior & air)
-                    for (int y = yMin; y <= yMax; y++)
+                    // Scan padded BODY bounding box for high-HU voxels, then test exact 2D skin band ONLY on bright hits
+                    for (int x = xMin; x <= xMax; x++)
                     {
-                        ComputeScanlineIntersections(y, pixelPolys, polyBounds, scanIntersections);
-                        int count = scanIntersections.Count;
-                        for (int k = 0; k + 1 < count; k += 2)
+                        for (int y = yMin; y <= yMax; y++)
                         {
-                            int startX = Math.Max(xMin, (int)Math.Ceiling(scanIntersections[k]));
-                            int endX = Math.Min(xMax, (int)Math.Ceiling(scanIntersections[k + 1]) - 1);
-                            for (int x = startX; x <= endX; x++)
+                            int raw = voxelBuffer[x, y];
+                            bool inHuRange;
+                            if (isLinearHu)
                             {
-                                int raw = voxelBuffer[x, y];
-                                bool inHuRange;
-                                if (isLinearHu)
+                                inHuRange = (raw >= rawMin && raw <= rawMax);
+                            }
+                            else
+                            {
+                                if (!huCache.TryGetValue(raw, out double hu))
                                 {
-                                    inHuRange = (raw >= rawMin && raw <= rawMax);
+                                    hu = image.VoxelToDisplayValue(raw);
+                                    huCache[raw] = hu;
                                 }
-                                else
-                                {
-                                    if (!huCache.TryGetValue(raw, out double hu))
-                                    {
-                                        hu = image.VoxelToDisplayValue(raw);
-                                        huCache[raw] = hu;
-                                    }
-                                    inHuRange = (hu >= 900.0 && hu <= 30000.0);
-                                }
+                                inHuRange = (hu >= 900.0 && hu <= 30000.0);
+                            }
 
-                                if (inHuRange && !mask[x, y])
-                                {
-                                    mask[x, y] = true;
-                                    hitPixels.Add((x << 16) | y);
-                                }
+                            if (!inHuRange) continue;
+
+                            if (IsPixelInSkinBand(x, y, bodyPolys, bodyBounds, bodyEdges, safeXRes, safeYRes, SkinOuterMm, SkinInnerMm))
+                            {
+                                mask[x, y] = true;
+                                hitPixels.Add((x << 16) | y);
                             }
                         }
                     }
 
                     if (hitPixels.Count == 0) continue;
 
-                    // Filter isolated 1-pixel noise speckles (require >= 2 connected pixels) using sparse hit list
-                    keptPixels.Clear();
-                    FilterSmallComponentsSparse(mask, visited, filtered, hitPixels, xMin, xMax, yMin, yMax, minPixels: 2, keptPixels);
-
-                    if (keptPixels.Count > 0)
-                    {
-                        List<TracedPolygon> slicePolys = TraceMaskPolygonsFromPixels(geom, filtered, keptPixels, z);
-                        if (slicePolys.Count > 0)
-                        {
-                            wirePolygonsBySlice[z] = slicePolys;
-                        }
-                    }
+                    // Extract 2D 8-connected components (>= 2 pixels) on this slice for 3D loop tracking
+                    bool isSeedSlice = !hasBrainSeed || (z >= brainMinZ && z <= brainMaxZ);
+                    Extract2DWireBlobsSparse(mask, visited, hitPixels, xMin, xMax, yMin, yMax, z, isSeedSlice, minPixels: 2, allBlobs);
 
                     // Reset only the sparse touched pixels in reusable buffers (O(hits) instead of O(512x512))
                     for (int i = 0; i < hitPixels.Count; i++)
@@ -3356,21 +3530,60 @@ Disclaimer:
                         mask[px, py] = false;
                         visited[px, py] = false;
                     }
-                    for (int i = 0; i < keptPixels.Count; i++)
+                }
+
+                // 3D Seed-and-Grow connected-component tracking:
+                // Follows the single continuous open-face wire loop across slices (even far below Brain)
+                // and discards disconnected artifacts (skull clips/BBs, baseplate/shoulder hardware).
+                totalCandidateBlobs = allBlobs.Count;
+                List<WireBlob2D> wireBlobs = SelectPrimaryWireLoopBlobs(
+                    allBlobs,
+                    geom.XRes,
+                    geom.YRes,
+                    geom.ZRes,
+                    requireSeedOverlap: hasBrainSeed);
+                keptWireBlobs = wireBlobs.Count;
+
+                if (wireBlobs.Count > 0)
+                {
+                    Dictionary<int, List<int>> keptPixelsBySlice = new Dictionary<int, List<int>>();
+                    foreach (WireBlob2D blob in wireBlobs)
                     {
-                        int px = keptPixels[i] >> 16;
-                        int py = keptPixels[i] & 0xFFFF;
-                        filtered[px, py] = false;
+                        if (!keptPixelsBySlice.TryGetValue(blob.SliceZ, out List<int> slicePixels))
+                        {
+                            slicePixels = new List<int>(blob.Pixels.Count);
+                            keptPixelsBySlice[blob.SliceZ] = slicePixels;
+                        }
+                        slicePixels.AddRange(blob.Pixels);
+                    }
+
+                    foreach (var kv in keptPixelsBySlice)
+                    {
+                        int z = kv.Key;
+                        List<int> slicePixels = kv.Value;
+                        for (int i = 0; i < slicePixels.Count; i++)
+                        {
+                            int pt = slicePixels[i];
+                            filtered[pt >> 16, pt & 0xFFFF] = true;
+                        }
+
+                        List<TracedPolygon> slicePolys = TraceMaskPolygonsFromPixels(geom, filtered, slicePixels, z);
+                        if (slicePolys.Count > 0)
+                        {
+                            wirePolygonsBySlice[z] = slicePolys;
+                        }
+
+                        for (int i = 0; i < slicePixels.Count; i++)
+                        {
+                            int pt = slicePixels[i];
+                            filtered[pt >> 16, pt & 0xFFFF] = false;
+                        }
                     }
                 }
             }
-            finally
-            {
-                SafeRemoveStructure(ss, tempSkinRing);
-            }
 
             // 1. Create / Replace NS_Wires [Type=CONTROL, Color=DeepSkyBlue, High_Resolution=true]
-            //    Always guarantee High_Resolution = true on images supporting high-res (> 256x256).
+            //    Convert to high-resolution BEFORE applying traced polygons so contours are rasterized ONCE on the high-res grid.
             StructureOptions wireOpts = new StructureOptions
             {
                 DicomType = "CONTROL",
@@ -3394,42 +3607,23 @@ Disclaimer:
                 nsWires.SegmentVolume = nsWires.SegmentVolume.Sub(nsWires.SegmentVolume);
             }
 
-            // Try converting before applying contours so polygons rasterize directly on the high-res grid
-            if (!nsWires.IsHighResolution && nsWires.CanConvertToHighResolution())
-            {
-                nsWires.ConvertToHighResolution();
-            }
-
-            ApplyTracedPolygons(nsWires, wirePolygonsBySlice);
-
-            // Some ESAPI versions only allow/stick ConvertToHighResolution once contours exist.
-            // If still standard-res, convert now and re-rasterize polygons on the high-res grid for sub-pixel fidelity.
             if (!nsWires.IsHighResolution && supportsHighRes)
             {
                 if (nsWires.CanConvertToHighResolution())
                 {
                     nsWires.ConvertToHighResolution();
-                    if (wirePolygonsBySlice.Count > 0 && nsWires.IsHighResolution)
-                    {
-                        nsWires.SegmentVolume = nsWires.SegmentVolume.Sub(nsWires.SegmentVolume);
-                        ApplyTracedPolygons(nsWires, wirePolygonsBySlice);
-                        if (!nsWires.IsHighResolution && nsWires.CanConvertToHighResolution())
-                        {
-                            nsWires.ConvertToHighResolution();
-                        }
-                    }
                 }
-                else if (nsWires.IsEmpty)
+                else
                 {
-                    // Empty structure couldn't convert directly: seed a temporary tiny contour, convert to high-res, then clear
-                    ImageGeometry seedGeom = new ImageGeometry(image);
-                    int seedZ = brainSlices[0];
+                    // Empty structure requires a single tiny seed contour before ConvertToHighResolution() succeeds;
+                    // doing this up front avoids applying hundreds of wire polygons twice.
+                    int seedZ = hasBrainSeed ? brainMinZ : (scanMinZ + scanMaxZ) / 2;
                     VVector[] seedPoly = new[]
                     {
-                        PixelToDicom(seedGeom, 1.0, 1.0, seedZ),
-                        PixelToDicom(seedGeom, 3.0, 1.0, seedZ),
-                        PixelToDicom(seedGeom, 3.0, 3.0, seedZ),
-                        PixelToDicom(seedGeom, 1.0, 3.0, seedZ)
+                        PixelToDicom(geom, 1.0, 1.0, seedZ),
+                        PixelToDicom(geom, 3.0, 1.0, seedZ),
+                        PixelToDicom(geom, 3.0, 3.0, seedZ),
+                        PixelToDicom(geom, 1.0, 3.0, seedZ)
                     };
                     nsWires.AddContourOnImagePlane(seedPoly, seedZ);
                     if (nsWires.CanConvertToHighResolution())
@@ -3438,7 +3632,16 @@ Disclaimer:
                     }
                     nsWires.SegmentVolume = nsWires.SegmentVolume.Sub(nsWires.SegmentVolume);
                 }
+            }
 
+            ApplyTracedPolygons(nsWires, wirePolygonsBySlice);
+
+            if (!nsWires.IsHighResolution && supportsHighRes)
+            {
+                if (nsWires.CanConvertToHighResolution())
+                {
+                    nsWires.ConvertToHighResolution();
+                }
                 if (!nsWires.IsHighResolution)
                 {
                     report.Failed.Add("[srs_wire] 'NS_Wires' could not be converted to high-resolution.");
@@ -3448,12 +3651,16 @@ Disclaimer:
 
             cache.InvalidateStructureVolume(nsWires);
 
+            int discardedBlobs = Math.Max(0, totalCandidateBlobs - keptWireBlobs);
+            string filterNote = discardedBlobs > 0 ? $", {discardedBlobs} disconnected artifact blob(s) excluded" : string.Empty;
             string wireEmptyNote = nsWires.IsEmpty
-                ? " [Warning: no wire voxels (900-30000 HU) found inside Brain skin ring]"
-                : $" ({nsWires.Volume:F3} cc across {wirePolygonsBySlice.Count} slice(s))";
+                ? " [Warning: no continuous SRS wire loop (900-30000 HU) found inside head skin ring]"
+                : $" ({nsWires.Volume:F3} cc across {wirePolygonsBySlice.Count} slice(s){filterNote})";
             report.Created.Add($"'NS_Wires' [Type={nsWires.DicomType}, HighRes={nsWires.IsHighResolution}, Color=DeepSkyBlue]{wireEmptyNote}");
 
             // 2. Create / Replace Body_Identify = BODY + NS_Wires [Type=Organ, Color=Brown, High_Resolution=true]
+            //    When BODY is standard-res and Body_Identify starts standard-res, copy BODY directly into Body_Identify
+            //    and convert in-place to avoid allocating & upsampling an extra temporary copy of the entire 3D BODY.
             StructureOptions bodyIdOpts = new StructureOptions
             {
                 DicomType = "ORGAN",
@@ -3464,22 +3671,36 @@ Disclaimer:
                 HighResolution = true
             };
 
-            Structure bodyIdentify = PrepareTargetStructure(context, "Body_Identify", bodyIdOpts, targetHighRes: true, cache: cache, error: out string bodyIdErr);
+            Structure bodyIdentify = PrepareTargetStructure(context, "Body_Identify", bodyIdOpts, targetHighRes: false, cache: cache, error: out string bodyIdErr, deferHighResConversion: true);
             if (bodyIdentify == null)
             {
                 report.Failed.Add($"[srs_wire] 'Body_Identify': {bodyIdErr}");
             }
             else
             {
-                SegmentVolume bodyVol = GetSegmentVolumeAtResolution(ss, body, requireHighRes: nsWires.IsHighResolution, cache);
-                if (nsWires.IsHighResolution && !bodyIdentify.IsHighResolution && bodyIdentify.CanConvertToHighResolution())
+                if (!body.IsHighResolution && !bodyIdentify.IsHighResolution && nsWires.IsHighResolution)
                 {
-                    bodyIdentify.ConvertToHighResolution();
+                    bodyIdentify.SegmentVolume = body.SegmentVolume;
+                    if (bodyIdentify.CanConvertToHighResolution())
+                    {
+                        bodyIdentify.ConvertToHighResolution();
+                    }
+                    if (wirePolygonsBySlice.Count > 0 && bodyIdentify.IsHighResolution)
+                    {
+                        bodyIdentify.SegmentVolume = bodyIdentify.SegmentVolume.Or(nsWires.SegmentVolume);
+                    }
+                }
+                else
+                {
+                    SegmentVolume bodyVol = GetSegmentVolumeAtResolution(ss, body, requireHighRes: nsWires.IsHighResolution, cache);
+                    if (nsWires.IsHighResolution && !bodyIdentify.IsHighResolution && bodyIdentify.CanConvertToHighResolution())
+                    {
+                        bodyIdentify.ConvertToHighResolution();
+                    }
+                    bodyIdentify.SegmentVolume = wirePolygonsBySlice.Count > 0 ? bodyVol.Or(nsWires.SegmentVolume) : bodyVol;
                 }
 
-                bodyIdentify.SegmentVolume = bodyVol.Or(nsWires.SegmentVolume);
                 cache.InvalidateStructureVolume(bodyIdentify);
-
                 report.Created.Add($"'Body_Identify' = BODY + NS_Wires [Type={bodyIdentify.DicomType}, HighRes={bodyIdentify.IsHighResolution}, Color=Brown] ({bodyIdentify.Volume:F2} cc)");
             }
 
@@ -3502,24 +3723,102 @@ Disclaimer:
             }
             else
             {
-                Structure tempWireStd = CreateTempStructure(ss, requireHighRes: false, cache);
-                try
+                bool anyHoles = wirePolygonsBySlice.Values.Any(list => list.Any(p => p.IsHole));
+                if (!anyHoles)
                 {
-                    ApplyTracedPolygons(tempWireStd, wirePolygonsBySlice);
-
-                    if (!tempWireStd.IsEmpty)
+                    // Fast path: subtract wire contours directly on affected slices of BODY without creating a temp structure or rebuilding all slices
+                    foreach (var kv in wirePolygonsBySlice)
                     {
-                        body.SegmentVolume = body.SegmentVolume.Sub(tempWireStd.SegmentVolume);
+                        int z = kv.Key;
+                        foreach (TracedPolygon poly in kv.Value)
+                        {
+                            body.SubtractContourOnImagePlane(poly.Points, z);
+                        }
                     }
                 }
-                finally
+                else
                 {
-                    SafeRemoveStructure(ss, tempWireStd);
+                    Structure tempWireStd = CreateTempStructure(ss, requireHighRes: false, cache);
+                    try
+                    {
+                        ApplyTracedPolygons(tempWireStd, wirePolygonsBySlice);
+
+                        if (!tempWireStd.IsEmpty)
+                        {
+                            body.SegmentVolume = body.SegmentVolume.Sub(tempWireStd.SegmentVolume);
+                        }
+                    }
+                    finally
+                    {
+                        SafeRemoveStructure(ss, tempWireStd);
+                    }
                 }
             }
 
             cache.InvalidateStructureVolume(body);
             report.Created.Add($"'BODY' updated (BODY = BODY - NS_Wires) [HighRes={body.IsHighResolution}] ({body.Volume:F2} cc)");
+        }
+
+        private static bool TryFindContouredSliceRange(Structure s, int zSize, out int minZ, out int maxZ)
+        {
+            minZ = -1;
+            maxZ = -1;
+            if (s == null || zSize <= 0) return false;
+
+            const int step = 8;
+            int firstHit = -1;
+            int lastHit = -1;
+
+            for (int z = 0; z < zSize; z += step)
+            {
+                VVector[][] c = s.GetContoursOnImagePlane(z);
+                if (c != null && c.Length > 0)
+                {
+                    if (firstHit < 0) firstHit = z;
+                    lastHit = z;
+                }
+            }
+
+            if (firstHit < 0)
+            {
+                // Fallback linear scan in case a tiny structure sits strictly between stride steps
+                for (int z = 0; z < zSize; z++)
+                {
+                    if (z % step == 0) continue;
+                    VVector[][] c = s.GetContoursOnImagePlane(z);
+                    if (c != null && c.Length > 0)
+                    {
+                        if (minZ < 0) minZ = z;
+                        maxZ = z;
+                    }
+                }
+                return minZ >= 0;
+            }
+
+            // Binary-search exact lower boundary in [max(0, firstHit - step + 1), firstHit]
+            int lo = Math.Max(0, firstHit - step + 1);
+            int hi = firstHit;
+            while (lo < hi)
+            {
+                int mid = (lo + hi) / 2;
+                VVector[][] c = s.GetContoursOnImagePlane(mid);
+                if (c != null && c.Length > 0) hi = mid;
+                else lo = mid + 1;
+            }
+            minZ = lo;
+
+            // Binary-search exact upper boundary in [lastHit, min(zSize - 1, lastHit + step - 1)]
+            lo = lastHit;
+            hi = Math.Min(zSize - 1, lastHit + step - 1);
+            while (lo < hi)
+            {
+                int mid = (lo + hi + 1) / 2;
+                VVector[][] c = s.GetContoursOnImagePlane(mid);
+                if (c != null && c.Length > 0) lo = mid;
+                else hi = mid - 1;
+            }
+            maxZ = lo;
+            return true;
         }
 
         // =========================================================================
@@ -3721,6 +4020,7 @@ Disclaimer:
                 : (desiredType.Equals("CONTROL", StringComparison.OrdinalIgnoreCase) ? "Control Region" : null);
 
             Color? savedExistingColor = (existing != null && preserveExistingColor) ? existing.Color : (Color?)null;
+            StructureCode savedExistingCode = (existing != null && preserveExistingType && !options.CodeExplicit) ? existing.StructureCode : null;
             Structure target = null;
 
             if (existing != null)
@@ -3799,9 +4099,10 @@ Disclaimer:
                     }
                     target = ss.AddStructure(desiredType, targetId);
 
-                    if (matchedCode != null)
+                    StructureCode codeToApply = matchedCode ?? savedExistingCode;
+                    if (codeToApply != null)
                     {
-                        try { target.StructureCode = matchedCode; } catch { }
+                        try { target.StructureCode = codeToApply; } catch { }
                     }
                 }
 
@@ -4445,8 +4746,384 @@ Disclaimer:
             }
         }
 
+        internal struct BodyEdge2D
+        {
+            public double X1, Y1;
+            public double MinX, MaxX, MinY, MaxY;
+            public double DxMm, DyMm, LenSqMm;
+        }
+
+        internal static BodyEdge2D[] BuildBodyEdges(List<Point[]> bodyPolys, double xResMm, double yResMm)
+        {
+            int totalEdges = 0;
+            for (int p = 0; p < bodyPolys.Count; p++) totalEdges += bodyPolys[p].Length;
+            BodyEdge2D[] edges = new BodyEdge2D[totalEdges];
+
+            int idx = 0;
+            for (int p = 0; p < bodyPolys.Count; p++)
+            {
+                Point[] poly = bodyPolys[p];
+                int n = poly.Length;
+                for (int i = 0; i < n; i++)
+                {
+                    Point p1 = poly[i];
+                    Point p2 = poly[(i + 1) % n];
+                    double dxMm = (p2.X - p1.X) * xResMm;
+                    double dyMm = (p2.Y - p1.Y) * yResMm;
+                    edges[idx++] = new BodyEdge2D
+                    {
+                        X1 = p1.X,
+                        Y1 = p1.Y,
+                        MinX = p1.X < p2.X ? p1.X : p2.X,
+                        MaxX = p1.X > p2.X ? p1.X : p2.X,
+                        MinY = p1.Y < p2.Y ? p1.Y : p2.Y,
+                        MaxY = p1.Y > p2.Y ? p1.Y : p2.Y,
+                        DxMm = dxMm,
+                        DyMm = dyMm,
+                        LenSqMm = dxMm * dxMm + dyMm * dyMm
+                    };
+                }
+            }
+            return edges;
+        }
+
+        internal static bool IsPixelInSkinBand(
+            double x,
+            double y,
+            List<Point[]> bodyPolys,
+            List<Rect> bodyBounds,
+            BodyEdge2D[] bodyEdges,
+            double xResMm,
+            double yResMm,
+            double outerMm,
+            double innerMm)
+        {
+            double outerPadX = outerMm / xResMm;
+            double outerPadY = outerMm / yResMm;
+            double outerSq = outerMm * outerMm;
+            double innerSq = innerMm * innerMm;
+            double minDistSq = double.MaxValue;
+
+            for (int i = 0; i < bodyEdges.Length; i++)
+            {
+                BodyEdge2D e = bodyEdges[i];
+                if (x < e.MinX - outerPadX || x > e.MaxX + outerPadX ||
+                    y < e.MinY - outerPadY || y > e.MaxY + outerPadY)
+                {
+                    continue;
+                }
+
+                double pxMm = (x - e.X1) * xResMm;
+                double pyMm = (y - e.Y1) * yResMm;
+                double distSq;
+                if (e.LenSqMm > 1e-12)
+                {
+                    double t = (pxMm * e.DxMm + pyMm * e.DyMm) / e.LenSqMm;
+                    if (t <= 0.0)
+                    {
+                        distSq = pxMm * pxMm + pyMm * pyMm;
+                    }
+                    else if (t >= 1.0)
+                    {
+                        double ex = pxMm - e.DxMm;
+                        double ey = pyMm - e.DyMm;
+                        distSq = ex * ex + ey * ey;
+                    }
+                    else
+                    {
+                        double cx = pxMm - t * e.DxMm;
+                        double cy = pyMm - t * e.DyMm;
+                        distSq = cx * cx + cy * cy;
+                    }
+                }
+                else
+                {
+                    distSq = pxMm * pxMm + pyMm * pyMm;
+                }
+
+                // Within innerMm (3 mm) of BODY boundary: inside the skin band regardless of inside/outside
+                if (distSq <= innerSq) return true;
+                if (distSq < minDistSq) minDistSq = distSq;
+            }
+
+            if (minDistSq > outerSq) return false;
+
+            // Between innerMm (3 mm) and outerMm (5 mm) of BODY boundary: keep only if OUTSIDE BODY
+            bool insideBody = false;
+            for (int p = 0; p < bodyPolys.Count; p++)
+            {
+                Rect b = bodyBounds[p];
+                if (x < b.Left || x > b.Right || y < b.Top || y > b.Bottom) continue;
+                Point[] poly = bodyPolys[p];
+                int n = poly.Length;
+                for (int i = 0, j = n - 1; i < n; j = i++)
+                {
+                    double yi = poly[i].Y, yj = poly[j].Y;
+                    if ((yi > y) != (yj > y) &&
+                        (x < (poly[j].X - poly[i].X) * (y - yi) / (yj - yi) + poly[i].X))
+                    {
+                        insideBody = !insideBody;
+                    }
+                }
+            }
+            return !insideBody;
+        }
+
         private static readonly int[] NeighborDx = { -1, 0, 1, -1, 1, -1, 0, 1 };
         private static readonly int[] NeighborDy = { -1, -1, -1, 0, 0, 1, 1, 1 };
+
+        internal static void ComputeSrsWireScanRange(
+            int zSize,
+            double zResMm,
+            double zDirZ,
+            int seedMinZ,
+            int seedMaxZ,
+            double superiorPadMm,
+            double inferiorPadMm,
+            out int scanMinZ,
+            out int scanMaxZ)
+        {
+            double safeZRes = Math.Abs(zResMm) > 1e-6 ? Math.Abs(zResMm) : 1.0;
+            int supPadSlices = (int)Math.Ceiling(Math.Max(0.0, superiorPadMm) / safeZRes);
+            int infPadSlices = (int)Math.Ceiling(Math.Max(0.0, inferiorPadMm) / safeZRes);
+
+            // DICOM LPS: +Z is Superior, -Z is Inferior.
+            if (zDirZ >= 0.0)
+            {
+                scanMinZ = Math.Max(0, seedMinZ - infPadSlices);
+                scanMaxZ = Math.Min(zSize - 1, seedMaxZ + supPadSlices);
+            }
+            else
+            {
+                scanMinZ = Math.Max(0, seedMinZ - supPadSlices);
+                scanMaxZ = Math.Min(zSize - 1, seedMaxZ + infPadSlices);
+            }
+        }
+
+        private static void Extract2DWireBlobsSparse(
+            bool[,] mask,
+            bool[,] visited,
+            List<int> hitPixels,
+            int xMin, int xMax,
+            int yMin, int yMax,
+            int sliceZ,
+            bool isInSeedZone,
+            int minPixels,
+            List<WireBlob2D> outBlobs)
+        {
+            Queue<int> queue = new Queue<int>(32);
+            List<int> component = new List<int>(32);
+
+            for (int h = 0; h < hitPixels.Count; h++)
+            {
+                int seed = hitPixels[h];
+                int sx = seed >> 16;
+                int sy = seed & 0xFFFF;
+                if (!mask[sx, sy] || visited[sx, sy]) continue;
+
+                component.Clear();
+                visited[sx, sy] = true;
+                queue.Enqueue(seed);
+
+                int bMinX = sx, bMaxX = sx, bMinY = sy, bMaxY = sy;
+
+                while (queue.Count > 0)
+                {
+                    int curr = queue.Dequeue();
+                    int cx = curr >> 16;
+                    int cy = curr & 0xFFFF;
+                    component.Add(curr);
+
+                    if (cx < bMinX) bMinX = cx;
+                    if (cx > bMaxX) bMaxX = cx;
+                    if (cy < bMinY) bMinY = cy;
+                    if (cy > bMaxY) bMaxY = cy;
+
+                    for (int k = 0; k < 8; k++)
+                    {
+                        int nx = cx + NeighborDx[k];
+                        int ny = cy + NeighborDy[k];
+                        if (nx >= xMin && nx <= xMax && ny >= yMin && ny <= yMax && mask[nx, ny] && !visited[nx, ny])
+                        {
+                            visited[nx, ny] = true;
+                            queue.Enqueue((nx << 16) | ny);
+                        }
+                    }
+                }
+
+                if (component.Count >= minPixels)
+                {
+                    outBlobs.Add(new WireBlob2D
+                    {
+                        SliceZ = sliceZ,
+                        Pixels = new List<int>(component),
+                        MinX = bMinX,
+                        MaxX = bMaxX,
+                        MinY = bMinY,
+                        MaxY = bMaxY,
+                        IsInSeedZone = isInSeedZone
+                    });
+                }
+            }
+        }
+
+        internal static List<WireBlob2D> SelectPrimaryWireLoopBlobs(
+            List<WireBlob2D> allBlobs,
+            double xResMm,
+            double yResMm,
+            double zResMm,
+            bool requireSeedOverlap,
+            double minWireDiagMm = 20.0)
+        {
+            if (allBlobs == null || allBlobs.Count == 0)
+                return new List<WireBlob2D>();
+
+            double safeX = Math.Abs(xResMm) > 1e-6 ? Math.Abs(xResMm) : 1.0;
+            double safeY = Math.Abs(yResMm) > 1e-6 ? Math.Abs(yResMm) : 1.0;
+            double safeZ = Math.Abs(zResMm) > 1e-6 ? Math.Abs(zResMm) : 1.0;
+
+            // Bridge sloping wire segments and 1-2 slice partial-volume dropouts without merging distant artifacts
+            int maxSliceDelta = Math.Max(2, (int)Math.Ceiling(5.0 / safeZ));
+            double maxLinkDistMm = Math.Max(8.0, 2.5 * safeZ);
+            double maxLinkDistSq = maxLinkDistMm * maxLinkDistMm;
+
+            List<WireBlob2D> sorted = allBlobs.OrderBy(b => b.SliceZ).ToList();
+            int n = sorted.Count;
+            int[] parent = new int[n];
+            for (int i = 0; i < n; i++) parent[i] = i;
+
+            Func<int, int> find = (x) =>
+            {
+                while (parent[x] != x)
+                {
+                    parent[x] = parent[parent[x]];
+                    x = parent[x];
+                }
+                return x;
+            };
+
+            for (int i = 0; i < n; i++)
+            {
+                WireBlob2D a = sorted[i];
+                for (int j = i + 1; j < n; j++)
+                {
+                    WireBlob2D b = sorted[j];
+                    int dzSlices = b.SliceZ - a.SliceZ;
+                    if (dzSlices > maxSliceDelta) break;
+
+                    int ra = find(i);
+                    int rb = find(j);
+                    if (ra == rb) continue;
+
+                    double dzMm = dzSlices * safeZ;
+                    double dzSq = dzMm * dzMm;
+                    if (dzSq > maxLinkDistSq) continue;
+
+                    int gapXPx = Math.Max(0, Math.Max(a.MinX - b.MaxX, b.MinX - a.MaxX));
+                    int gapYPx = Math.Max(0, Math.Max(a.MinY - b.MaxY, b.MinY - a.MaxY));
+                    double gapXMm = gapXPx * safeX;
+                    double gapYMm = gapYPx * safeY;
+                    if (gapXMm * gapXMm + gapYMm * gapYMm + dzSq > maxLinkDistSq) continue;
+
+                    if (AreBlobsWithin3DDistance(a, b, safeX, safeY, dzSq, maxLinkDistSq))
+                    {
+                        parent[rb] = ra;
+                    }
+                }
+            }
+
+            Dictionary<int, List<WireBlob2D>> components = new Dictionary<int, List<WireBlob2D>>();
+            for (int i = 0; i < n; i++)
+            {
+                int root = find(i);
+                if (!components.TryGetValue(root, out List<WireBlob2D> list))
+                {
+                    list = new List<WireBlob2D>();
+                    components[root] = list;
+                }
+                list.Add(sorted[i]);
+            }
+
+            List<WireBlob2D> bestComponent = null;
+            double bestDiagMm = -1.0;
+            int bestDistinctSlices = -1;
+            int bestPixelCount = -1;
+
+            foreach (List<WireBlob2D> comp in components.Values)
+            {
+                bool touchesSeed = false;
+                int minX = int.MaxValue, maxX = int.MinValue;
+                int minY = int.MaxValue, maxY = int.MinValue;
+                int minZ = int.MaxValue, maxZ = int.MinValue;
+                int totalPixels = 0;
+                HashSet<int> slices = new HashSet<int>();
+
+                foreach (WireBlob2D blob in comp)
+                {
+                    if (blob.IsInSeedZone) touchesSeed = true;
+                    if (blob.MinX < minX) minX = blob.MinX;
+                    if (blob.MaxX > maxX) maxX = blob.MaxX;
+                    if (blob.MinY < minY) minY = blob.MinY;
+                    if (blob.MaxY > maxY) maxY = blob.MaxY;
+                    if (blob.SliceZ < minZ) minZ = blob.SliceZ;
+                    if (blob.SliceZ > maxZ) maxZ = blob.SliceZ;
+                    totalPixels += blob.Pixels.Count;
+                    slices.Add(blob.SliceZ);
+                }
+
+                if (requireSeedOverlap && !touchesSeed)
+                    continue;
+
+                double dxMm = (maxX - minX) * safeX;
+                double dyMm = (maxY - minY) * safeY;
+                double dzMm = (maxZ - minZ) * safeZ;
+                double diagMm = Math.Sqrt(dxMm * dxMm + dyMm * dyMm + dzMm * dzMm);
+
+                if (diagMm < minWireDiagMm)
+                    continue;
+
+                bool isBetter =
+                    (diagMm > bestDiagMm + 1e-6) ||
+                    (Math.Abs(diagMm - bestDiagMm) <= 1e-6 && slices.Count > bestDistinctSlices) ||
+                    (Math.Abs(diagMm - bestDiagMm) <= 1e-6 && slices.Count == bestDistinctSlices && totalPixels > bestPixelCount);
+
+                if (isBetter)
+                {
+                    bestComponent = comp;
+                    bestDiagMm = diagMm;
+                    bestDistinctSlices = slices.Count;
+                    bestPixelCount = totalPixels;
+                }
+            }
+
+            return bestComponent ?? new List<WireBlob2D>();
+        }
+
+        private static bool AreBlobsWithin3DDistance(WireBlob2D a, WireBlob2D b, double xResMm, double yResMm, double dzSqMm, double maxDistSqMm)
+        {
+            double remSq = maxDistSqMm - dzSqMm;
+            if (remSq < 0) return false;
+
+            List<int> pa = a.Pixels;
+            List<int> pb = b.Pixels;
+            for (int i = 0; i < pa.Count; i++)
+            {
+                int ax = pa[i] >> 16;
+                int ay = pa[i] & 0xFFFF;
+                for (int j = 0; j < pb.Count; j++)
+                {
+                    int bx = pb[j] >> 16;
+                    int by = pb[j] & 0xFFFF;
+                    double dx = (ax - bx) * xResMm;
+                    double dy = (ay - by) * yResMm;
+                    if (dx * dx + dy * dy <= remSq)
+                    {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
 
         private static void FilterSmallComponentsSparse(
             bool[,] mask,
@@ -5278,7 +5955,6 @@ Disclaimer:
             public string DisplayText { get; set; }
             public List<SnippetPlaceholder> Placeholders { get; set; }
             public bool HideOnExactMatch { get; set; } = true;
-            public bool IsEmptyStructure { get; set; } = false;
             public bool AutoRetriggerAfterAccept { get; set; } = false;
             public string SortGroup { get; set; }
             public int? GroupSortOrder { get; set; }
@@ -5396,6 +6072,14 @@ Disclaimer:
                 TempResCopies.Clear();
                 WildcardVolumeCache.Clear();
             }
+        }
+
+        internal sealed class WireBlob2D
+        {
+            public int SliceZ;
+            public List<int> Pixels;
+            public int MinX, MaxX, MinY, MaxY;
+            public bool IsInSeedZone;
         }
 
         private class TracedPolygon

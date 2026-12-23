@@ -1,10 +1,17 @@
-# Optional: Copy this file next to OptStructures.esapi.dll and rename it to:
-#   OptStructures.config.txt
+# Optional: Place this file in the OptStructures\ subfolder next to OptStructures.esapi.dll
+# and rename it to:
+#   OptStructures\OptStructures.config.txt
+# (Putting OptStructures.config.txt directly next to OptStructures.esapi.dll also works as a fallback.)
 #
-# Point TemplatesPath to your shared clinic templates file (UNC path or local path).
+# List one or more template file paths (UNC paths, local paths, or paths relative to OptStructures\).
+# Multiple files are read in parallel in the background (zero UI startup delay).
+# All templates from all listed files are kept; if two files share a [Template Name],
+# each duplicate is automatically labeled with its file name, e.g. "H&N SIB (Clinic)" and "H&N SIB (jsmith)".
 # Lines starting with '#' or '//' are ignored.
 # If OptStructures.config.txt is absent, OptStructures automatically looks for
-# OptStructures_templates.txt in the same folder as OptStructures.esapi.dll.
+# OptStructures\OptStructures_templates.txt (then OptStructures_templates.txt next to the DLL).
 
-TemplatesPath = \\server\share\Eclipse\OptStructures_templates.txt
+TemplatesPath = \\server\share\Eclipse\Clinic_templates.txt
+# TemplatesPath = \\server\share\Eclipse\HN_templates.txt
+# TemplatesPath = \\server\share\Eclipse\Personal_templates.txt
 

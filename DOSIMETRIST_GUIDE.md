@@ -2,7 +2,7 @@
 
 Welcome! **OptStructures** is an Eclipse tool built for dosimetrists that lets you create, combine, crop, expand, shrink, and clean up planning & optimization structures by typing short, plain-text lines instead of clicking through multiple Eclipse menus.
 
-Your original contoured structures (such as `BODY`, `GTV`, `CTV`, `PTV`, and organs at risk) are **never altered or overwritten** unless you specifically type a line telling the tool to update them (or run `srs_wire`, which updates `BODY`).
+Your original contoured structures (such as `BODY`, `GTV`, `CTV`, `PTV`, and organs at risk) are **never altered or overwritten** unless you specifically type a line telling the tool to update them (or run `srs_wire`, which updates `BODY`). When you do update an existing structure in place (where the same name appears on both sides of `=`, like `BODY = BODY - NS_Wires` or `Brainstem = Brainstem - PTV`), its existing **Color**, **Type**, and **High Resolution** setting are automatically preserved unless you override them in `[ ... ]`.
 
 ---
 
@@ -12,9 +12,9 @@ Your original contoured structures (such as `BODY`, `GTV`, `CTV`, `PTV`, and org
    - If you plan to use **`isodose`** or **`CI`**, also make sure a **Plan with calculated dose** is open.
 2. **Launch the tool** from the Eclipse **Tools → Scripts** menu and select **`OptStructures`**.
 3. **Type or paste your instructions** into the blank text box:
-   - **Autocomplete:** pops up as you type — press `Tab` to insert a template like `Ring(structure, outer=0mm, inner=0mm) & BODY` and `Tab` again to jump between fields. Contoured structures are listed ahead of `(empty)` structures, structures you create on earlier lines appear automatically as `(defined above)`, typing `[` suggests `[High_Resolution=...]`, `[Type=...]`, `[Color=...]`, `[Code=...]`, and pressing **`Ctrl+Space`** opens autocomplete anywhere on demand.
+   - **Autocomplete:** pops up as you type — press `Tab` to insert a template like `Ring(structure, outer=0mm, inner=0mm) & BODY` and `Tab` again to jump between fields. Only contoured (non-empty) structures are listed, structures you create on earlier lines appear automatically as `(defined above)`, typing `[` suggests `[High_Resolution=...]`, `[Type=...]`, `[Color=...]`, `[Code=...]`, and pressing **`Ctrl+Space`** opens autocomplete anywhere on demand.
    - **Fast line navigation:** 5 lines are ready as soon as the window opens, so you can press `↓` immediately (and pressing `↓` on the last line automatically adds a new line below).
-   - **Clinic Templates (when `OptStructures_templates.txt` is placed next to `OptStructures.esapi.dll`):** type **`@`** (for example `@` or `@Brain`) to browse and insert site presets right from the keyboard, or press **`Alt+T`** (or click **Templates** in the bottom-left corner) to append a clinic preset onto a new line.
+   - **Clinic Templates (when `OptStructures_templates.txt` or `OptStructures.config.txt` is placed in `OptStructures\` next to `OptStructures.esapi.dll`):** type **`@`** (for example `@` or `@Brain`) to browse and insert site presets right from the keyboard, or press **`Alt+T`** (or click **Templates** in the bottom-left corner) to append a clinic preset onto a new line. Multiple template files listed in `OptStructures.config.txt` are loaded together in the background (any duplicate names are labeled by file name, e.g., `H&N SIB (Clinic)` and `H&N SIB (jsmith)`).
    - **Help & Reload:** click **Help** in the bottom-left corner for copyable examples, or **Load Last Input** to reload your previous instructions for the same patient.
    - Put **one instruction per line** (or separate multiple instructions on the same line with `;`).
    - Instructions run **from top to bottom**, so a structure you create on Line 1 can be used right away on Line 2.
@@ -41,8 +41,8 @@ Keeping these four simple rules in mind prevents almost all errors:
 2. **Put quotes `" "` around structure names that have spaces:**
    - **Example:** `Cord_PRV = "Spinal Cord" + 5mm`
    - If a name has no spaces (like `PTV7000_HN` or `Lung-GTV`), quotes are optional.
-3. **Keep new structure names to 16 characters or fewer:**
-   - Eclipse limits structure names to **16 characters**. If a name is longer than 16 characters, the tool stops that line and tells you.
+3. **Keep new structure names to 64 characters or fewer:**
+   - The script enforces a **64-character** maximum for new structure names (and Eclipse also validates its configured system limit when adding the structure). If a name is longer than 64 characters, the tool stops that line and tells you.
 4. **Input structures must already have contours:**
    - If an input structure is empty (0 cc / no contours drawn), any line using it will fail.
    - Capital vs. lowercase letters normally **do not matter** (`body`, `BODY`, and `Body` all work the same—the only exception is when you type a PTV name inside `CI(...)`, which checks exact capitalization).
@@ -287,10 +287,10 @@ Hotspot = isodose(105%) & PTV
 
 Finds high-density fiducial wires near the skin on Brain SRS CT scans, builds a combined body contour for planning, and removes the wires from `BODY`.
 
-> **Requirements:** Your Structure Set must have a CT scan, a non-empty `BODY` structure, and a non-empty `Brain` structure.
+> **Requirements:** Your Structure Set must have a CT scan and a non-empty `BODY` structure (`Brain` is used automatically as the seed region when present; if `Brain` is not contoured yet, the top 26 cm of `BODY` is scanned).
 
 Just type **`srs_wire`**. It automatically does three things:
-1. **`NS_Wires`** (`CONTROL`, DeepSkyBlue, High Resolution) — detects bright wire pixels (`900–30,000 HU`) within `5 mm` outside to `3 mm` inside `BODY`, only on slices containing `Brain` contours, filtering out single-pixel noise.
+1. **`NS_Wires`** (`CONTROL`, DeepSkyBlue, High Resolution) — detects bright wire pixels (`900–30,000 HU`) within `5 mm` outside to `3 mm` inside `BODY` and uses **3D Seed-and-Grow connected-component tracking** (seeded on `Brain` slices and followed continuously down past the nose/mouth/chin regardless of head flexion/extension) to keep the continuous open-face wire loop while excluding disconnected skull clips, BBs, and baseplate hardware.
 2. **`Body_Identify`** (`ORGAN`, Brown, High Resolution) — creates `BODY + NS_Wires`.
 3. **`BODY` update** — removes `NS_Wires` from `BODY` while keeping `BODY` at Standard Resolution.
 
@@ -342,7 +342,7 @@ CI(PTV=PTV_SRS, Dose=20Gy)
 | `Ambiguous hyphen... Put spaces around '-'` | You wrote `A-B` or `A-3mm` without spaces. Change it to `A - B` or `A - 3mm`. |
 | `Structure '...' was not found` | Check spelling, or put quotes around names with spaces (e.g., `"Spinal Cord"`). |
 | `Structure '...' is empty` | That structure has no contours drawn yet in Eclipse. |
-| `exceeds Eclipse's 16-character limit` | Shorten the new structure name on the left side of `=` to 16 characters or fewer. |
+| `exceeds Eclipse's 64-character limit` | Shorten the new structure name on the left side of `=` to 64 characters or fewer. |
 | `gradient (...) must be 4% (0), 6% (1), or 8% (2)` | Use `autocrop(0)` (wide: 4%/mm, default), `autocrop(1)` (medium: 6%/mm), or `autocrop(2)` (tight: 8%/mm) — percentages `4%`/`6%`/`8%` also work. |
 | `Only one PTV dose level ... was found` | `autocrop` needs at least two different PTV dose levels named like `PTV7000_HN` and `PTV5660_HN`. |
 | `No open plan with a calculated dose` | `isodose` and `CI` need an open plan that already has calculated 3D dose. |

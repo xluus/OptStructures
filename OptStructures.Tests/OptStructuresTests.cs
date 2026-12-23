@@ -137,7 +137,7 @@ namespace OptStructures.Tests
         }
 
         // =====================================================================
-        // 4. PTV Dose Extraction, CI Dose Parsing & 16-Char ID Indexing
+        // 4. PTV Dose Extraction, CI Dose Parsing & 64-Char ID Indexing
         // =====================================================================
         [TestMethod]
         public void TryExtractDoseFromPtvName_ExtractsStrictFormatsOnly()
@@ -168,13 +168,19 @@ namespace OptStructures.Tests
         }
 
         [TestMethod]
-        public void BuildIndexedStructureId_Respects16CharLimit()
+        public void BuildIndexedStructureId_Respects64CharLimit()
         {
             Assert.AreEqual("D100%1", _script.BuildIndexedStructureId("D100%", 1));
             Assert.AreEqual("D2500cGy1", _script.BuildIndexedStructureId("D2500cGy", 1));
 
-            string capped = _script.BuildIndexedStructureId("VeryLongStructureName", 12);
-            Assert.AreEqual(16, capped.Length);
+            // Names longer than 16 chars (up to 64 chars) are preserved without truncation
+            string medium = _script.BuildIndexedStructureId("VeryLongStructureName", 12);
+            Assert.AreEqual("VeryLongStructureName12", medium);
+
+            // Names exceeding 64 chars are capped to 64 chars while keeping the numeric suffix
+            string longBase = new string('A', 70);
+            string capped = _script.BuildIndexedStructureId(longBase, 12);
+            Assert.AreEqual(64, capped.Length);
             Assert.IsTrue(capped.EndsWith("12"));
         }
 
@@ -366,6 +372,95 @@ namespace OptStructures.Tests
             Assert.IsFalse(filtered[1, 1]);
             Assert.IsTrue(filtered[3, 3]);
             Assert.IsTrue(filtered[4, 4]);
+        }
+
+        [TestMethod]
+        public void IsPixelInSkinBand_MatchesOuter5mmAndInner3mmAroundBodyContour()
+        {
+            // 40x40 mm square BODY (pixel spacing 1.0 mm: x in [20..60], y in [20..60])
+            Point[] bodySquare = new[]
+            {
+                new Point(20, 20),
+                new Point(60, 20),
+                new Point(60, 60),
+                new Point(20, 60)
+            };
+            var polys = new List<Point[]> { bodySquare };
+            var bounds = new List<Rect> { new Rect(20, 20, 40, 40) };
+            var edges = Script.BuildBodyEdges(polys, xResMm: 1.0, yResMm: 1.0);
+
+            // On boundary (0 mm) -> kept
+            Assert.IsTrue(Script.IsPixelInSkinBand(20, 40, polys, bounds, edges, 1.0, 1.0, outerMm: 5.0, innerMm: 3.0));
+            // 2 mm inside BODY -> kept
+            Assert.IsTrue(Script.IsPixelInSkinBand(22, 40, polys, bounds, edges, 1.0, 1.0, outerMm: 5.0, innerMm: 3.0));
+            // 4 mm inside BODY (skull bone) -> rejected
+            Assert.IsFalse(Script.IsPixelInSkinBand(24, 40, polys, bounds, edges, 1.0, 1.0, outerMm: 5.0, innerMm: 3.0));
+            // Deep interior (center of head) -> rejected
+            Assert.IsFalse(Script.IsPixelInSkinBand(40, 40, polys, bounds, edges, 1.0, 1.0, outerMm: 5.0, innerMm: 3.0));
+            // 4 mm outside BODY (wire on mask) -> kept
+            Assert.IsTrue(Script.IsPixelInSkinBand(16, 40, polys, bounds, edges, 1.0, 1.0, outerMm: 5.0, innerMm: 3.0));
+            // 6 mm outside BODY (air/hardware) -> rejected
+            Assert.IsFalse(Script.IsPixelInSkinBand(14, 40, polys, bounds, edges, 1.0, 1.0, outerMm: 5.0, innerMm: 3.0));
+        }
+
+        [TestMethod]
+        public void ComputeSrsWireScanRange_HandlesHfsAndReversedZDirections()
+        {
+            // Standard HFS (zDirZ = +1): larger z = Superior -> extend -120mm inferior (lower z), +25mm superior (higher z)
+            Script.ComputeSrsWireScanRange(zSize: 200, zResMm: 1.25, zDirZ: 1.0, seedMinZ: 100, seedMaxZ: 170, superiorPadMm: 25.0, inferiorPadMm: 120.0, out int minHfs, out int maxHfs);
+            Assert.AreEqual(4, minHfs);    // 100 - ceil(120 / 1.25) = 100 - 96 = 4
+            Assert.AreEqual(190, maxHfs);  // 170 + ceil(25 / 1.25) = 170 + 20 = 190
+
+            // Reversed Z (zDirZ = -1): smaller z = Superior -> extend -120mm inferior (higher z), +25mm superior (lower z)
+            Script.ComputeSrsWireScanRange(zSize: 200, zResMm: 1.25, zDirZ: -1.0, seedMinZ: 30, seedMaxZ: 100, superiorPadMm: 25.0, inferiorPadMm: 120.0, out int minRev, out int maxRev);
+            Assert.AreEqual(10, minRev);   // 30 - 20 = 10
+            Assert.AreEqual(196, maxRev);  // 100 + 96 = 196
+        }
+
+        [TestMethod]
+        public void SelectPrimaryWireLoopBlobs_TracksContinuousLoopBelowBrainAndRejectsDisconnectedArtifacts()
+        {
+            Script.WireBlob2D MakeBlob(int z, int x, int y, bool inSeed) => new Script.WireBlob2D
+            {
+                SliceZ = z,
+                Pixels = new List<int> { (x << 16) | y, ((x + 1) << 16) | y },
+                MinX = x,
+                MaxX = x + 1,
+                MinY = y,
+                MaxY = y,
+                IsInSeedZone = inSeed
+            };
+
+            var blobs = new List<Script.WireBlob2D>();
+
+            // Continuous sloping SRS mask wire loop: starts in Brain slices (z=60..80), extends well below Brain down to z=35 (chin),
+            // including a 1-slice partial-volume dropout at z=48
+            for (int z = 35; z <= 80; z++)
+            {
+                if (z == 48) continue; // simulated 1-slice dropout (2.5 mm gap on 1.25 mm CT)
+                int xShift = (80 - z) / 2;
+                blobs.Add(MakeBlob(z, 100 + xShift, 80, inSeed: z >= 60));
+            }
+
+            // Disconnected skull clips/BBs inside Brain range (like red dots on skull) -> must be excluded
+            blobs.Add(MakeBlob(72, 180, 150, inSeed: true));
+            blobs.Add(MakeBlob(73, 180, 150, inSeed: true));
+
+            // Disconnected large mask baseplate / shoulder hardware below Brain (never touches Brain seed) -> must be excluded
+            for (int z = 5; z <= 25; z++)
+            {
+                blobs.Add(MakeBlob(z, 50 + z * 2, 200, inSeed: false));
+            }
+
+            var selected = Script.SelectPrimaryWireLoopBlobs(blobs, xResMm: 1.0, yResMm: 1.0, zResMm: 1.25, requireSeedOverlap: true);
+
+            // All 45 slices of the continuous wire loop (z=35..80 minus dropout z=48) are kept - including z=35..59 below Brain!
+            Assert.AreEqual(45, selected.Count);
+            Assert.IsTrue(selected.Exists(b => b.SliceZ == 35));
+            Assert.IsTrue(selected.Exists(b => b.SliceZ == 80));
+            // Skull clip and lower baseplate hardware are both excluded
+            Assert.IsFalse(selected.Exists(b => b.MinX == 180));
+            Assert.IsFalse(selected.Exists(b => b.MinY == 200));
         }
 
         [TestMethod]
@@ -652,11 +747,27 @@ namespace OptStructures.Tests
             Assert.IsFalse(Script.ResolveTargetHighResolution(null, existingExists: false, existingIsHighRes: true, "PTV3000_Liver", defaultHighRes: false));
             Assert.IsFalse(Script.ResolveTargetHighResolution(null, existingExists: true, existingIsHighRes: true, "zPTV3000_opt", defaultHighRes: false));
 
-            // Color preservation
+            // Color preservation for existing PTV*
             Assert.IsTrue(Script.ShouldPreserveExistingColor(existingExists: true, "PTV3000_Liver", colorExplicit: false));
             Assert.IsFalse(Script.ShouldPreserveExistingColor(existingExists: true, "PTV3000_Liver", colorExplicit: true));
             Assert.IsFalse(Script.ShouldPreserveExistingColor(existingExists: false, "PTV3000_Liver", colorExplicit: false));
             Assert.IsFalse(Script.ShouldPreserveExistingColor(existingExists: true, "OAR_Opt", colorExplicit: false));
+
+            // Self-referencing LHS (LHS appears on RHS, e.g. BODY = BODY - NS_Wires, Brainstem = Brainstem - PTV):
+            // preserves existing Color, Type, and High_Resolution unless explicitly overridden
+            Assert.IsTrue(Script.ResolveTargetHighResolution(null, existingExists: true, existingIsHighRes: true, "Brainstem", defaultHighRes: false, lhsAppearsOnRhs: true));
+            Assert.IsFalse(Script.ResolveTargetHighResolution(null, existingExists: true, existingIsHighRes: false, "BODY", defaultHighRes: true, lhsAppearsOnRhs: true));
+            Assert.IsTrue(Script.ShouldPreserveExistingColor(existingExists: true, "BODY", colorExplicit: false, lhsAppearsOnRhs: true));
+            Assert.IsTrue(Script.ShouldPreserveExistingType(existingExists: true, "BODY", typeExplicit: false, lhsAppearsOnRhs: true));
+
+            // Explicit overrides still take precedence even when LHS appears on RHS
+            Assert.IsFalse(Script.ResolveTargetHighResolution(false, existingExists: true, existingIsHighRes: true, "Brainstem", defaultHighRes: true, lhsAppearsOnRhs: true));
+            Assert.IsFalse(Script.ShouldPreserveExistingColor(existingExists: true, "BODY", colorExplicit: true, lhsAppearsOnRhs: true));
+            Assert.IsFalse(Script.ShouldPreserveExistingType(existingExists: true, "BODY", typeExplicit: true, lhsAppearsOnRhs: true));
+
+            // Non-PTV LHS that does NOT appear on RHS does not preserve Color/Type/High_Resolution
+            Assert.IsFalse(Script.ShouldPreserveExistingColor(existingExists: true, "Brainstem", colorExplicit: false, lhsAppearsOnRhs: false));
+            Assert.IsFalse(Script.ShouldPreserveExistingType(existingExists: true, "Brainstem", typeExplicit: false, lhsAppearsOnRhs: false));
         }
 
         [TestMethod]
@@ -747,24 +858,95 @@ namespace OptStructures.Tests
         }
 
         [TestMethod]
-        public void ResolveTemplatesFilePath_ReadsConfigKeyOrPlainPathAndFallsBackToLocalDefault()
+        public void ResolveTemplatesFilePath_PrefersSupportSubfolderAndSupportsConfigAndRootFallback()
         {
             string tempDir = Path.Combine(Path.GetTempPath(), $"OptStructures_Cfg_{Guid.NewGuid():N}");
+            string subDir = Path.Combine(tempDir, Script.SupportSubfolderName);
             Directory.CreateDirectory(tempDir);
             try
             {
-                // 1. No config file -> falls back to OptStructures_templates.txt next to DLL
-                string fallback = Script.ResolveTemplatesFilePath(tempDir);
-                Assert.AreEqual(Path.Combine(tempDir, Script.DefaultTemplatesFileName), fallback);
+                // 1. Neither subfolder nor root exists -> returns preferred subfolder path
+                string defaultPath = Script.ResolveTemplatesFilePath(tempDir);
+                Assert.AreEqual(Path.Combine(subDir, Script.DefaultTemplatesFileName), defaultPath);
 
-                // 2. Config with TemplatesPath = ...
-                string cfgPath = Path.Combine(tempDir, Script.TemplatesConfigFileName);
-                File.WriteAllText(cfgPath, "# comment\nTemplatesPath = \\\\server\\share\\OptStructures_templates.txt\n");
+                // 2. Root templates file exists (legacy layout) -> falls back to root file
+                string rootTpl = Path.Combine(tempDir, Script.DefaultTemplatesFileName);
+                File.WriteAllText(rootTpl, "[Root]\nsrs_wire\n");
+                Assert.AreEqual(rootTpl, Script.ResolveTemplatesFilePath(tempDir));
+
+                // 3. Subfolder templates file exists -> preferred over root file
+                Directory.CreateDirectory(subDir);
+                string subTpl = Path.Combine(subDir, Script.DefaultTemplatesFileName);
+                File.WriteAllText(subTpl, "[Sub]\nsrs_wire\n");
+                Assert.AreEqual(subTpl, Script.ResolveTemplatesFilePath(tempDir));
+
+                // 4. Root config file with TemplatesPath = ...
+                string rootCfg = Path.Combine(tempDir, Script.TemplatesConfigFileName);
+                File.WriteAllText(rootCfg, "# comment\nTemplatesPath = \\\\server\\share\\OptStructures_templates.txt\n");
                 Assert.AreEqual(@"\\server\share\OptStructures_templates.txt", Script.ResolveTemplatesFilePath(tempDir));
 
-                // 3. Config with plain quoted path
-                File.WriteAllText(cfgPath, "\"C:\\Clinic\\Templates\\my_templates.txt\"\n");
+                // 5. Subfolder config file overrides root config and resolves relative paths against OptStructures\
+                string subCfg = Path.Combine(subDir, Script.TemplatesConfigFileName);
+                File.WriteAllText(subCfg, "TemplatesPath = clinic_presets.txt\n");
+                Assert.AreEqual(Path.Combine(subDir, "clinic_presets.txt"), Script.ResolveTemplatesFilePath(tempDir));
+
+                // 6. Subfolder config with plain quoted absolute path
+                File.WriteAllText(subCfg, "\"C:\\Clinic\\Templates\\my_templates.txt\"\n");
                 Assert.AreEqual(@"C:\Clinic\Templates\my_templates.txt", Script.ResolveTemplatesFilePath(tempDir));
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+            }
+        }
+
+        [TestMethod]
+        public void LoadClinicTemplates_LoadsMultiplePathsFromConfigAndKeepsAllWithDisambiguatedDuplicates()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"OptStructures_Multi_{Guid.NewGuid():N}");
+            string subDir = Path.Combine(tempDir, Script.SupportSubfolderName);
+            Directory.CreateDirectory(subDir);
+            try
+            {
+                string clinicFile = Path.Combine(subDir, "Clinic_templates.txt");
+                string userFile = Path.Combine(subDir, "jsmith_templates.txt");
+                string brainFile = Path.Combine(subDir, "Brain.txt");
+
+                File.WriteAllText(clinicFile,
+                    "[H&N SIB]\nautocrop(0)\n\n" +
+                    "[Prostate]\nzRectum = Rectum - PTV\n");
+                File.WriteAllText(userFile,
+                    "[H&N SIB]\nautocrop(1)\n\n" +
+                    "[Lung]\nzRing = Ring(PTV, 2cm, -0.5cm) & BODY\n");
+                File.WriteAllText(brainFile,
+                    "[H&N SIB]\nautocrop(2)\n\n" +
+                    "[Brain SRS]\nsrs_wire\n");
+
+                string cfgPath = Path.Combine(subDir, Script.TemplatesConfigFileName);
+                File.WriteAllText(cfgPath,
+                    "# Multiple template files (loaded in parallel; keep all)\n" +
+                    "TemplatesPath = Clinic_templates.txt\n" +
+                    "TemplatesPath = missing_offline_share.txt\n" +
+                    "TemplatesPath = jsmith_templates.txt\n" +
+                    "Brain.txt\n");
+
+                var resolvedPaths = Script.ResolveTemplatesFilePaths(tempDir);
+                Assert.AreEqual(4, resolvedPaths.Count);
+
+                var loaded = Script.LoadClinicTemplates(tempDir);
+                Assert.AreEqual(6, loaded.Count);
+
+                // Duplicates keep ALL entries in config order and append source labels
+                Assert.AreEqual("H&N SIB (Clinic)", loaded[0].Name);
+                Assert.AreEqual("autocrop(0)", loaded[0].Body);
+                // Unique names remain clean without redundant suffix
+                Assert.AreEqual("Prostate", loaded[1].Name);
+                Assert.AreEqual("H&N SIB (jsmith)", loaded[2].Name);
+                Assert.AreEqual("autocrop(1)", loaded[2].Body);
+                Assert.AreEqual("Lung", loaded[3].Name);
+                Assert.AreEqual("H&N SIB (Brain)", loaded[4].Name);
+                Assert.AreEqual("autocrop(2)", loaded[4].Body);
+                Assert.AreEqual("Brain SRS", loaded[5].Name);
             }
             finally
             {
@@ -855,7 +1037,7 @@ namespace OptStructures.Tests
         }
 
         // =====================================================================
-        // 11. Autocomplete Upgrades: Bracket Options, Defined-Above, AsymMargin/CI, Empty Ranking & Ctrl+Space
+        // 11. Autocomplete Upgrades: Bracket Options, Defined-Above, AsymMargin/CI, Empty Exclusion & Ctrl+Space
         // =====================================================================
         [TestMethod]
         public void BracketOptionsAutocomplete_SuggestsKeysAndValuesInsideBrackets()
@@ -916,13 +1098,15 @@ namespace OptStructures.Tests
         }
 
         [TestMethod]
-        public void AsymMarginTwoChoices_SmartCiPrefill_EmptyRanking_AndCtrlSpaceForceShow()
+        public void AsymMarginTwoChoices_SmartCiPrefill_ExcludesEmptyStructures_AndCtrlSpaceForceShow()
         {
-            var items = new List<Script.AutocompleteItem>
+            var items = new List<Script.AutocompleteItem>();
+            Script.AddStructureAutocompleteItems(items, new[]
             {
-                new Script.AutocompleteItem { MatchText = "Parotid_Empty", InsertText = "Parotid_Empty", DisplayText = "Parotid_Empty  (empty)", IsEmptyStructure = true },
-                new Script.AutocompleteItem { MatchText = "Parotid_R",     InsertText = "Parotid_R",     DisplayText = "Parotid_R",              IsEmptyStructure = false }
-            };
+                Tuple.Create("Parotid_Empty", false),
+                Tuple.Create("Parotid_R", true),
+                Tuple.Create("Spinal Cord", true)
+            });
             Script.AddBuiltInAutocompleteItems(items, plan100PercentCgy: 5000.0, singlePtvId: "PTV3500_ENT");
 
             // AsymMargin offers 2 direct choices: Outer [expand], Inner [shrink]
@@ -932,23 +1116,25 @@ namespace OptStructures.Tests
             Assert.IsTrue(asymMatches[1].DisplayText.Contains("Inner") && asymMatches[1].DisplayText.Contains("[shrink]"));
 
             // CI smart pre-fill uses single PTV exact name and its extracted dose (3500cGy)
-            var ciMatches = Script.FilterAutocompleteItems(items, "CI", "CI");
-            // CI has HideOnExactMatch=true, so check with 'C' or forceShow=true
             var ciForced = Script.FilterAutocompleteItems(items, "CI", "CI", forceShow: true);
             Assert.AreEqual(1, ciForced.Count);
             Assert.AreEqual("CI(PTV=PTV3500_ENT, Dose=3500cGy)", ciForced[0].InsertText);
 
-            // Contoured structures rank ahead of (empty) structures even if alphabetically later
+            // Empty structures are excluded from the autocomplete ListBox
             var parotidMatches = Script.FilterAutocompleteItems(items, "Parotid", "Parotid");
-            Assert.AreEqual(2, parotidMatches.Count);
+            Assert.AreEqual(1, parotidMatches.Count);
             Assert.AreEqual("Parotid_R", parotidMatches[0].MatchText);
-            Assert.AreEqual("Parotid_Empty", parotidMatches[1].MatchText);
+            Assert.IsFalse(items.Exists(x => x.MatchText == "Parotid_Empty"));
 
-            // Ctrl+Space forceShow=true on empty prefix returns all items with non-empty first
+            // Contoured structures with spaces are auto-quoted
+            var cordMatches = Script.FilterAutocompleteItems(items, "Spinal", "Spinal");
+            Assert.AreEqual(1, cordMatches.Count);
+            Assert.AreEqual("\"Spinal Cord\"", cordMatches[0].InsertText);
+
+            // Ctrl+Space forceShow=true on empty prefix returns all non-empty items
             var allForced = Script.FilterAutocompleteItems(items, "", "", forceShow: true);
             Assert.IsTrue(allForced.Count > 5);
-            Assert.IsFalse(allForced[0].IsEmptyStructure);
-            Assert.IsTrue(allForced[allForced.Count - 1].IsEmptyStructure);
+            Assert.IsFalse(allForced.Exists(x => x.MatchText == "Parotid_Empty"));
         }
     }
 }
