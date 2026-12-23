@@ -1136,5 +1136,56 @@ namespace OptStructures.Tests
             Assert.IsTrue(allForced.Count > 5);
             Assert.IsFalse(allForced.Exists(x => x.MatchText == "Parotid_Empty"));
         }
+
+        [TestMethod]
+        public void FindUnidentifiedVariableSpans_HighlightsMissingAndEmptyRhsVarsWhileIgnoringValidAndEarlierDefs()
+        {
+            var ctx = new Script.EditorValidationContext();
+            ctx.ContouredIds.Add("BODY");
+            ctx.ExactContouredIds.Add("BODY");
+            ctx.ContouredIds.Add("Brainstem");
+            ctx.ExactContouredIds.Add("Brainstem");
+            ctx.ContouredIds.Add("PTV7000_HN");
+            ctx.ExactContouredIds.Add("PTV7000_HN");
+            ctx.ValidWildcards.Add("PTV");
+            ctx.AutoCropOutputs.Add("zPTV5660_opt");
+
+            string editorText =
+                "# Comment with MissingCommentVar\r\n" +
+                "autocrop(0)\r\n" +
+                "srs_wire\r\n" +
+                "zParotid_L = Parotid_L - (PTV* + 3mm) [Color=Cyan]\r\n" +
+                "zCord_PRV = \"Spinal Cord\" + 5mm\r\n" +
+                "zUseEarlier = zParotid_L + zPTV5660_opt + NS_Wires + Body_Identify\r\n" +
+                "zRing = Ring(Brainstem, outer=2cm, inner=-0.5cm) & BODY\r\n" +
+                "zAsym = AsymMargin(CTV*, Outer, L=5mm, P=3mm)\r\n" +
+                "zIso = isodose(105%) & PTV7000_HN\r\n" +
+                "CI(PTV=ptv7000_hn, Dose=70Gy)\r\n";
+
+            var spans = Script.FindUnidentifiedVariableSpans(editorText, ctx);
+            var highlighted = new List<string>();
+            foreach (var sp in spans)
+            {
+                highlighted.Add(editorText.Substring(sp.Start, sp.Length));
+            }
+
+            // Should highlight ONLY: Parotid_L, "Spinal Cord", CTV* (no CTV contoured), and ptv7000_hn (wrong case for CI)
+            Assert.AreEqual(4, highlighted.Count, "Highlighted: " + string.Join(", ", highlighted));
+            Assert.AreEqual("Parotid_L", highlighted[0]);
+            Assert.AreEqual("\"Spinal Cord\"", highlighted[1]);
+            Assert.AreEqual("CTV*", highlighted[2]);
+            Assert.AreEqual("ptv7000_hn", highlighted[3]);
+
+            // Calm typing: suppress highlight on a token while caret is at its exact end
+            string typingText = "zOpt = Paro";
+            var typingSpans = Script.FindUnidentifiedVariableSpans(typingText, ctx, activeTypingCaret: typingText.Length);
+            Assert.AreEqual(0, typingSpans.Count);
+
+            // Once user adds space after Paro, it highlights immediately
+            string afterSpace = "zOpt = Paro ";
+            var afterSpaceSpans = Script.FindUnidentifiedVariableSpans(afterSpace, ctx, activeTypingCaret: afterSpace.Length);
+            Assert.AreEqual(1, afterSpaceSpans.Count);
+            Assert.AreEqual("Paro", afterSpace.Substring(afterSpaceSpans[0].Start, afterSpaceSpans[0].Length));
+        }
     }
 }

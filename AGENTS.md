@@ -37,7 +37,7 @@
 ## Functional Specification
 
 ### 1. User Interface (`ShowFormulaInputWindow`)
-- **Editor:** Multi-line `TextBox` pre-seeded with 5 active lines (caret on Line 1); pressing `↓` on the last line automatically adds a new line. Supports `#` / `//` comments and `;` separators. Explicit light-theme WPF templates override Eclipse's dark styling.
+- **Editor:** Multi-line `TextBox` pre-seeded with 5 active lines (caret on Line 1); pressing `↓` on the last line automatically adds a new line. Supports `#` / `//` comments and `;` separators. Explicit light-theme WPF templates override Eclipse's dark styling. A lightweight WPF highlight underlay (`VariableHighlightLayer` + `FindUnidentifiedVariableSpans`) highlights unidentified/empty RHS variables, unmatched wildcards, and case-mismatched `CI(...)` PTV arguments in bright yellow (non-blocking; skips the token currently being typed at the caret; pressing `Ctrl+Space` inside any yellow variable auto-selects the full variable for one-step replacement).
 - **VS Code–Style Snippet Autocomplete (`ListBox`):**
   - Contoured structures from active `StructureSet` (uses `HasSegment` on startup for speed; excludes empty structures; auto-quotes names with spaces/leading digits/leading `.`) + LHS structures defined on earlier lines (`(defined above)`) + built-in functions/commands/wildcards.
   - Context-aware `[ ... ]` options autocomplete: typing `[` lists `High_Resolution=true/false`, `Type=`, `Color=`, `Code=`; selecting `Type=`/`Color=`/`Code=` auto-retriggers valid values.

@@ -208,10 +208,10 @@ namespace VMS.TPS
                 return;
             }
 
-            // 1. Show minimal blank WPF popup (multi-line text box + VS Code-style snippet autocomplete + Help/Templates/Load Last Input/Run/Cancel)
-            List<AutocompleteItem> autocompleteItems = BuildAutocompleteItems(context.StructureSet, context.PlanSetup);
+            // 1. Show minimal blank WPF popup (multi-line text box + VS Code-style snippet autocomplete + yellow highlight + Help/Templates/Load Last Input/Run/Cancel)
+            List<AutocompleteItem> autocompleteItems = BuildAutocompleteItems(context.StructureSet, context.PlanSetup, out EditorValidationContext validationContext);
             string lastInputForPatient = LoadLastInput(context.Patient.Id);
-            string inputText = ShowFormulaInputWindow(autocompleteItems, lastInputForPatient);
+            string inputText = ShowFormulaInputWindow(autocompleteItems, lastInputForPatient, validationContext);
             if (inputText == null)
             {
                 return; // User clicked Cancel or closed window
@@ -864,10 +864,12 @@ namespace VMS.TPS
             return (Style)XamlReader.Parse(xaml);
         }
 
-        private List<AutocompleteItem> BuildAutocompleteItems(StructureSet ss, PlanSetup plan = null)
+        private List<AutocompleteItem> BuildAutocompleteItems(StructureSet ss, PlanSetup plan, out EditorValidationContext validationContext)
         {
             List<AutocompleteItem> items = new List<AutocompleteItem>();
             List<string> ptvCandidateIds = new List<string>();
+            validationContext = new EditorValidationContext();
+            HashSet<int> autoCropDoses = new HashSet<int>();
 
             if (ss != null && ss.Structures != null)
             {
@@ -881,9 +883,45 @@ namespace VMS.TPS
                     // Use HasSegment instead of IsEmpty at startup to avoid loading every 3D segment volume before the popup opens
                     bool hasSegment = s.HasSegment;
                     entries.Add(Tuple.Create(id, hasSegment));
-                    if (hasSegment && IsPtvStructure(s))
+                    if (hasSegment)
                     {
-                        ptvCandidateIds.Add(id);
+                        validationContext.ContouredIds.Add(id);
+                        validationContext.ExactContouredIds.Add(id);
+
+                        string dtype = s.DicomType ?? string.Empty;
+                        if (id.StartsWith("PTV", StringComparison.OrdinalIgnoreCase) && dtype.Equals("PTV", StringComparison.OrdinalIgnoreCase))
+                            validationContext.ValidWildcards.Add("PTV");
+                        else if (id.StartsWith("CTV", StringComparison.OrdinalIgnoreCase) && dtype.Equals("CTV", StringComparison.OrdinalIgnoreCase))
+                            validationContext.ValidWildcards.Add("CTV");
+                        else if (id.StartsWith("GTV", StringComparison.OrdinalIgnoreCase) && dtype.Equals("GTV", StringComparison.OrdinalIgnoreCase))
+                            validationContext.ValidWildcards.Add("GTV");
+                        if (id.StartsWith("ITV", StringComparison.OrdinalIgnoreCase) &&
+                            (dtype.Equals("ITV", StringComparison.OrdinalIgnoreCase) ||
+                             dtype.Equals("CTV", StringComparison.OrdinalIgnoreCase) ||
+                             dtype.Equals("IRRAD_VOLUME", StringComparison.OrdinalIgnoreCase)))
+                        {
+                            validationContext.ValidWildcards.Add("ITV");
+                        }
+
+                        if (dtype.Equals("PTV", StringComparison.OrdinalIgnoreCase) &&
+                            TryExtractDoseFromPtvNameStatic(id, out double ptvDose))
+                        {
+                            autoCropDoses.Add((int)Math.Round(ptvDose));
+                        }
+
+                        if (IsPtvStructure(s))
+                        {
+                            ptvCandidateIds.Add(id);
+                        }
+                    }
+                }
+
+                if (autoCropDoses.Count >= 2)
+                {
+                    List<int> sortedDoses = autoCropDoses.OrderBy(d => d).ToList();
+                    for (int i = 0; i < sortedDoses.Count - 1; i++)
+                    {
+                        validationContext.AutoCropOutputs.Add($"zPTV{sortedDoses[i].ToString(CultureInfo.InvariantCulture)}_opt");
                     }
                 }
 
@@ -1571,7 +1609,613 @@ namespace VMS.TPS
             return string.Compare(a.MatchText, b.MatchText, StringComparison.OrdinalIgnoreCase);
         }
 
-        private string ShowFormulaInputWindow(List<AutocompleteItem> autocompleteItems, string lastInputForPatient)
+        internal struct TextSpan
+        {
+            public int Start;
+            public int Length;
+        }
+
+        internal sealed class EditorValidationContext
+        {
+            public HashSet<string> ContouredIds { get; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            public HashSet<string> ExactContouredIds { get; } = new HashSet<string>(StringComparer.Ordinal);
+            public HashSet<string> ValidWildcards { get; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            public List<string> AutoCropOutputs { get; } = new List<string>();
+        }
+
+        internal static List<TextSpan> FindUnidentifiedVariableSpans(
+            string text,
+            EditorValidationContext validationCtx,
+            int? activeTypingCaret = null)
+        {
+            List<TextSpan> spans = new List<TextSpan>();
+            if (string.IsNullOrEmpty(text) || validationCtx == null)
+                return spans;
+
+            HashSet<string> definedAbove = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            HashSet<string> definedAboveExact = new HashSet<string>(StringComparer.Ordinal);
+            HashSet<string> definedWildcards = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            int pos = 0;
+            int len = text.Length;
+
+            while (pos < len)
+            {
+                int lineStart = pos;
+                int nlIdx = text.IndexOf('\n', lineStart);
+                int lineEnd = nlIdx >= 0 ? nlIdx : len;
+                pos = nlIdx >= 0 ? nlIdx + 1 : len;
+
+                int effectiveEnd = lineEnd;
+                if (effectiveEnd > lineStart && text[effectiveEnd - 1] == '\r')
+                    effectiveEnd--;
+
+                // Strip # or // comments outside double quotes
+                bool inQuotes = false;
+                int codeEnd = effectiveEnd;
+                for (int k = lineStart; k < effectiveEnd; k++)
+                {
+                    char ch = text[k];
+                    if (ch == '"') inQuotes = !inQuotes;
+                    else if (!inQuotes)
+                    {
+                        if (ch == '#' || (ch == '/' && k + 1 < effectiveEnd && text[k + 1] == '/'))
+                        {
+                            codeEnd = k;
+                            break;
+                        }
+                    }
+                }
+
+                // Split top-level ';' statements with exact character offsets
+                inQuotes = false;
+                int parenDepth = 0, bracketDepth = 0;
+                int stmtStart = lineStart;
+                for (int k = lineStart; k <= codeEnd; k++)
+                {
+                    bool atEnd = (k == codeEnd);
+                    if (!atEnd)
+                    {
+                        char ch = text[k];
+                        if (ch == '"') inQuotes = !inQuotes;
+                        else if (!inQuotes)
+                        {
+                            if (ch == '(') parenDepth++;
+                            else if (ch == ')' && parenDepth > 0) parenDepth--;
+                            else if (ch == '[') bracketDepth++;
+                            else if (ch == ']' && bracketDepth > 0) bracketDepth--;
+                        }
+                    }
+
+                    if (atEnd || (!inQuotes && parenDepth == 0 && bracketDepth == 0 && text[k] == ';'))
+                    {
+                        int sStart = stmtStart;
+                        int sEnd = k;
+                        stmtStart = k + 1;
+
+                        while (sStart < sEnd && char.IsWhiteSpace(text[sStart])) sStart++;
+                        while (sEnd > sStart && char.IsWhiteSpace(text[sEnd - 1])) sEnd--;
+                        if (sStart >= sEnd) continue;
+
+                        string stmt = text.Substring(sStart, sEnd - sStart);
+
+                        if (Regex.IsMatch(stmt, @"^srs_wire\s*(\(\s*\))?$", RegexOptions.IgnoreCase))
+                        {
+                            definedAbove.Add("NS_Wires");
+                            definedAboveExact.Add("NS_Wires");
+                            definedAbove.Add("Body_Identify");
+                            definedAboveExact.Add("Body_Identify");
+                            continue;
+                        }
+
+                        if (Regex.IsMatch(stmt, @"^autocrop(\s*\(.*\))?$", RegexOptions.IgnoreCase))
+                        {
+                            foreach (string outId in validationCtx.AutoCropOutputs)
+                            {
+                                definedAbove.Add(outId);
+                                definedAboveExact.Add(outId);
+                            }
+                            continue;
+                        }
+
+                        if (Regex.IsMatch(stmt, @"^HI\s*(\(.*\))?$", RegexOptions.IgnoreCase))
+                            continue;
+
+                        int eqRel = FindTopLevelEqualsStatic(stmt);
+                        if (eqRel < 0)
+                        {
+                            if (Regex.IsMatch(stmt, @"^CI\s*\((.*)\)$", RegexOptions.IgnoreCase))
+                            {
+                                ScanCiCommandUnidentifiedSpans(text, sStart, sEnd, validationCtx, definedAboveExact, spans);
+                            }
+                            continue;
+                        }
+
+                        if (eqRel == 0) continue;
+
+                        string lhsRaw = stmt.Substring(0, eqRel).Trim();
+                        string targetId = (lhsRaw.Length >= 2 && lhsRaw.StartsWith("\"") && lhsRaw.EndsWith("\""))
+                            ? lhsRaw.Substring(1, lhsRaw.Length - 2)
+                            : lhsRaw;
+
+                        int rhsStart = sStart + eqRel + 1;
+                        while (rhsStart < sEnd && char.IsWhiteSpace(text[rhsStart])) rhsStart++;
+
+                        // Strip trailing [ ... ] options block from RHS while keeping exact character offsets
+                        int rhsEnd = sEnd;
+                        string trailingOptionsText = null;
+                        if (rhsEnd > rhsStart && text[rhsEnd - 1] == ']')
+                        {
+                            bool q = false;
+                            int bDepth = 0;
+                            int openIdx = -1;
+                            for (int i = rhsEnd - 1; i >= rhsStart; i--)
+                            {
+                                char c = text[i];
+                                if (c == '"') q = !q;
+                                else if (!q)
+                                {
+                                    if (c == ']') bDepth++;
+                                    else if (c == '[')
+                                    {
+                                        bDepth--;
+                                        if (bDepth == 0) { openIdx = i; break; }
+                                    }
+                                }
+                            }
+                            if (openIdx >= rhsStart)
+                            {
+                                trailingOptionsText = text.Substring(openIdx + 1, rhsEnd - openIdx - 2);
+                                rhsEnd = openIdx;
+                                while (rhsEnd > rhsStart && char.IsWhiteSpace(text[rhsEnd - 1])) rhsEnd--;
+                            }
+                        }
+
+                        if (rhsStart < rhsEnd)
+                        {
+                            string rhsText = text.Substring(rhsStart, rhsEnd - rhsStart);
+                            if (!Regex.IsMatch(rhsText, @"^isodose(?:\s*\([^)]*\))?$", RegexOptions.IgnoreCase))
+                            {
+                                ScanFormulaRhsUnidentifiedSpans(
+                                    text,
+                                    rhsStart,
+                                    rhsEnd,
+                                    validationCtx,
+                                    definedAbove,
+                                    definedWildcards,
+                                    spans);
+                            }
+                        }
+
+                        // Register LHS target as defined for subsequent statements
+                        if (!string.IsNullOrWhiteSpace(targetId))
+                        {
+                            definedAbove.Add(targetId);
+                            definedAboveExact.Add(targetId);
+
+                            if (!string.IsNullOrWhiteSpace(trailingOptionsText))
+                            {
+                                Match typeMatch = Regex.Match(trailingOptionsText, @"\bType\s*=\s*""?(PTV|CTV|GTV|ITV)""?", RegexOptions.IgnoreCase);
+                                if (typeMatch.Success)
+                                {
+                                    string tPrefix = typeMatch.Groups[1].Value.ToUpperInvariant();
+                                    if (targetId.StartsWith(tPrefix, StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        definedWildcards.Add(tPrefix);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (activeTypingCaret.HasValue)
+            {
+                int caret = activeTypingCaret.Value;
+                spans.RemoveAll(sp => sp.Start + sp.Length == caret);
+            }
+
+            return spans;
+        }
+
+        private static int FindTopLevelEqualsStatic(string stmt)
+        {
+            bool inQuotes = false;
+            int parenDepth = 0;
+            int bracketDepth = 0;
+            for (int i = 0; i < stmt.Length; i++)
+            {
+                char c = stmt[i];
+                if (c == '"') inQuotes = !inQuotes;
+                else if (!inQuotes)
+                {
+                    if (c == '(') parenDepth++;
+                    else if (c == ')') parenDepth--;
+                    else if (c == '[') bracketDepth++;
+                    else if (c == ']') bracketDepth--;
+                    else if (c == '=' && parenDepth == 0 && bracketDepth == 0)
+                        return i;
+                }
+            }
+            return -1;
+        }
+
+        private static void ScanCiCommandUnidentifiedSpans(
+            string text,
+            int stmtStart,
+            int stmtEnd,
+            EditorValidationContext ctx,
+            HashSet<string> definedAboveExact,
+            List<TextSpan> spans)
+        {
+            int openParen = text.IndexOf('(', stmtStart, stmtEnd - stmtStart);
+            int closeParen = text.LastIndexOf(')', stmtEnd - 1, stmtEnd - stmtStart);
+            if (openParen < 0 || closeParen <= openParen + 1) return;
+
+            int argStart = openParen + 1;
+            int argIndex = 0;
+            bool inQuotes = false;
+            int totalArgs = 0;
+
+            // Collect top-level comma-delimited argument spans inside CI(...)
+            List<TextSpan> argSpans = new List<TextSpan>();
+            for (int i = openParen + 1; i <= closeParen; i++)
+            {
+                bool atEnd = (i == closeParen);
+                if (!atEnd && text[i] == '"') inQuotes = !inQuotes;
+                if (atEnd || (!inQuotes && text[i] == ','))
+                {
+                    int a = argStart;
+                    int b = i;
+                    argStart = i + 1;
+                    while (a < b && char.IsWhiteSpace(text[a])) a++;
+                    while (b > a && char.IsWhiteSpace(text[b - 1])) b--;
+                    if (a < b) argSpans.Add(new TextSpan { Start = a, Length = b - a });
+                }
+            }
+
+            totalArgs = argSpans.Count;
+            if (totalArgs == 0 || totalArgs > 2) return;
+
+            for (argIndex = 0; argIndex < totalArgs; argIndex++)
+            {
+                TextSpan sp = argSpans[argIndex];
+                string rawArg = text.Substring(sp.Start, sp.Length);
+                int eq = rawArg.IndexOf('=');
+
+                int valStart;
+                int valEnd;
+                bool isPtvArg = false;
+
+                if (eq > 0)
+                {
+                    string key = rawArg.Substring(0, eq).Trim();
+                    if (!key.Equals("PTV", StringComparison.OrdinalIgnoreCase)) continue;
+                    isPtvArg = true;
+                    valStart = sp.Start + eq + 1;
+                    valEnd = sp.Start + sp.Length;
+                    while (valStart < valEnd && char.IsWhiteSpace(text[valStart])) valStart++;
+                    while (valEnd > valStart && char.IsWhiteSpace(text[valEnd - 1])) valEnd--;
+                }
+                else
+                {
+                    valStart = sp.Start;
+                    valEnd = sp.Start + sp.Length;
+                    if (totalArgs == 1)
+                    {
+                        string unq = rawArg.Length >= 2 && rawArg.StartsWith("\"") && rawArg.EndsWith("\"")
+                            ? rawArg.Substring(1, rawArg.Length - 2)
+                            : rawArg;
+                        if (!Regex.IsMatch(unq.Trim(), @"^[0-9]+(?:\.[0-9]+)?\s*(?:c?Gy)?$", RegexOptions.IgnoreCase))
+                            isPtvArg = true;
+                    }
+                    else if (argIndex == 0)
+                    {
+                        isPtvArg = true;
+                    }
+                }
+
+                if (!isPtvArg || valStart >= valEnd) continue;
+
+                string valRaw = text.Substring(valStart, valEnd - valStart);
+                string valUnquoted = (valRaw.Length >= 2 && valRaw.StartsWith("\"") && valRaw.EndsWith("\""))
+                    ? valRaw.Substring(1, valRaw.Length - 2)
+                    : valRaw;
+
+                if (string.IsNullOrWhiteSpace(valUnquoted) || valUnquoted.Equals("None", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                // CI requires an exact (case-sensitive) match to a contoured structure
+                if (!ctx.ExactContouredIds.Contains(valUnquoted) && !definedAboveExact.Contains(valUnquoted))
+                {
+                    spans.Add(new TextSpan { Start = valStart, Length = valEnd - valStart });
+                }
+            }
+        }
+
+        private static void ScanFormulaRhsUnidentifiedSpans(
+            string text,
+            int rhsStart,
+            int rhsEnd,
+            EditorValidationContext ctx,
+            HashSet<string> definedAbove,
+            HashSet<string> definedWildcards,
+            List<TextSpan> spans)
+        {
+            Stack<string> parenFuncStack = new Stack<string>();
+            string pendingFuncName = null;
+            bool prevWasNumber = false;
+            int i = rhsStart;
+
+            while (i < rhsEnd)
+            {
+                char c = text[i];
+                if (char.IsWhiteSpace(c)) { i++; continue; }
+
+                if (c == '"')
+                {
+                    prevWasNumber = false;
+                    int endQuote = text.IndexOf('"', i + 1);
+                    if (endQuote < 0 || endQuote >= rhsEnd)
+                    {
+                        // Unterminated quote (user may still be typing) -> stop scanning this RHS
+                        break;
+                    }
+                    string quotedId = text.Substring(i + 1, endQuote - i - 1);
+                    if (!string.IsNullOrWhiteSpace(quotedId) &&
+                        !ctx.ContouredIds.Contains(quotedId) &&
+                        !definedAbove.Contains(quotedId))
+                    {
+                        spans.Add(new TextSpan { Start = i, Length = endQuote - i + 1 });
+                    }
+                    i = endQuote + 1;
+                    continue;
+                }
+
+                if (c == '(')
+                {
+                    prevWasNumber = false;
+                    string fn = pendingFuncName ?? string.Empty;
+                    pendingFuncName = null;
+
+                    if (fn.Equals("isodose", StringComparison.OrdinalIgnoreCase))
+                    {
+                        // Skip entire isodose(...) call since it contains only dose literals / dose= / level=
+                        int depth = 1;
+                        i++;
+                        bool q = false;
+                        while (i < rhsEnd && depth > 0)
+                        {
+                            if (text[i] == '"') q = !q;
+                            else if (!q)
+                            {
+                                if (text[i] == '(') depth++;
+                                else if (text[i] == ')') depth--;
+                            }
+                            i++;
+                        }
+                        continue;
+                    }
+
+                    parenFuncStack.Push(fn);
+                    i++;
+                    continue;
+                }
+
+                if (c == ')')
+                {
+                    prevWasNumber = false;
+                    pendingFuncName = null;
+                    if (parenFuncStack.Count > 0) parenFuncStack.Pop();
+                    i++;
+                    continue;
+                }
+
+                if (c == ',' || c == '=' || c == '+' || c == '|' || c == '&' || c == '-' || c == '%')
+                {
+                    prevWasNumber = false;
+                    pendingFuncName = null;
+                    i++;
+                    continue;
+                }
+
+                if (char.IsDigit(c) || (c == '.' && i + 1 < rhsEnd && char.IsDigit(text[i + 1])))
+                {
+                    pendingFuncName = null;
+                    bool hasDot = (c == '.');
+                    i++;
+                    while (i < rhsEnd && (char.IsDigit(text[i]) || (!hasDot && text[i] == '.')))
+                    {
+                        if (text[i] == '.') hasDot = true;
+                        i++;
+                    }
+                    prevWasNumber = true;
+                    continue;
+                }
+
+                if (char.IsLetter(c) || c == '_')
+                {
+                    int start = i;
+                    i++;
+                    while (i < rhsEnd)
+                    {
+                        char ch = text[i];
+                        if (char.IsLetterOrDigit(ch) || ch == '_' || ch == '.' || ch == '*' || ch == '%')
+                        {
+                            i++;
+                        }
+                        else if (ch == '-' && i + 1 < rhsEnd && (char.IsLetterOrDigit(text[i + 1]) || text[i + 1] == '_'))
+                        {
+                            i++;
+                        }
+                        else
+                        {
+                            break;
+                        }
+                    }
+
+                    string word = text.Substring(start, i - start);
+                    bool wasAfterNum = prevWasNumber;
+                    prevWasNumber = false;
+
+                    // Skip distance/dose units directly following a number
+                    if (wasAfterNum &&
+                        (word.Equals("mm", StringComparison.OrdinalIgnoreCase) ||
+                         word.Equals("cm", StringComparison.OrdinalIgnoreCase) ||
+                         word.Equals("cGy", StringComparison.OrdinalIgnoreCase) ||
+                         word.Equals("Gy", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        continue;
+                    }
+
+                    int nextNonWs = i;
+                    while (nextNonWs < rhsEnd && char.IsWhiteSpace(text[nextNonWs])) nextNonWs++;
+                    char nextChar = nextNonWs < rhsEnd ? text[nextNonWs] : '\0';
+
+                    // Skip built-in function names before '('
+                    if (nextChar == '(' &&
+                        (word.Equals("Margin", StringComparison.OrdinalIgnoreCase) ||
+                         word.Equals("AsymMargin", StringComparison.OrdinalIgnoreCase) ||
+                         word.Equals("Ring", StringComparison.OrdinalIgnoreCase) ||
+                         word.Equals("isodose", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        pendingFuncName = word;
+                        continue;
+                    }
+
+                    string currentFunc = parenFuncStack.Count > 0 ? parenFuncStack.Peek() : string.Empty;
+
+                    // Skip named argument keys before '=' inside Ring(...) / AsymMargin(...)
+                    if (nextChar == '=' && !string.IsNullOrEmpty(currentFunc))
+                    {
+                        if (currentFunc.Equals("Ring", StringComparison.OrdinalIgnoreCase) &&
+                            (word.Equals("outer", StringComparison.OrdinalIgnoreCase) ||
+                             word.Equals("inner", StringComparison.OrdinalIgnoreCase)))
+                        {
+                            continue;
+                        }
+                        if (currentFunc.Equals("AsymMargin", StringComparison.OrdinalIgnoreCase) &&
+                            word.Length == 1 && "LRAPSIlrapisi".IndexOf(word[0]) >= 0)
+                        {
+                            continue;
+                        }
+                    }
+
+                    // Skip Outer / Inner geometry keyword inside AsymMargin(...)
+                    if (currentFunc.Equals("AsymMargin", StringComparison.OrdinalIgnoreCase) &&
+                        (word.Equals("Outer", StringComparison.OrdinalIgnoreCase) ||
+                         word.Equals("Inner", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        continue;
+                    }
+
+                    // Wildcard (e.g., PTV*, CTV*, GTV*, ITV*)
+                    if (word.EndsWith("*"))
+                    {
+                        string prefix = word.Substring(0, word.Length - 1);
+                        bool validWildcard = ctx.ValidWildcards.Contains(prefix) || definedWildcards.Contains(prefix);
+                        if (!validWildcard)
+                        {
+                            spans.Add(new TextSpan { Start = start, Length = i - start });
+                        }
+                        continue;
+                    }
+
+                    // Structure variable reference
+                    if (!ctx.ContouredIds.Contains(word) && !definedAbove.Contains(word))
+                    {
+                        spans.Add(new TextSpan { Start = start, Length = i - start });
+                    }
+                    continue;
+                }
+
+                prevWasNumber = false;
+                pendingFuncName = null;
+                i++;
+            }
+        }
+
+        private sealed class VariableHighlightLayer : FrameworkElement
+        {
+            private static readonly Brush HighlightBrush;
+            private readonly TextBox _textBox;
+            private List<TextSpan> _spans = new List<TextSpan>();
+
+            static VariableHighlightLayer()
+            {
+                SolidColorBrush brush = new SolidColorBrush(Color.FromRgb(255, 245, 70));
+                brush.Freeze();
+                HighlightBrush = brush;
+            }
+
+            public VariableHighlightLayer(TextBox textBox)
+            {
+                _textBox = textBox;
+                IsHitTestVisible = false;
+                ClipToBounds = true;
+            }
+
+            public void SetSpans(List<TextSpan> spans)
+            {
+                _spans = spans ?? new List<TextSpan>();
+                InvalidateVisual();
+            }
+
+            protected override void OnRender(DrawingContext dc)
+            {
+                if (_textBox == null || _spans == null || _spans.Count == 0) return;
+                string text = _textBox.Text;
+                if (string.IsNullOrEmpty(text)) return;
+
+                ScrollViewer sv = _textBox.Template?.FindName("PART_ContentHost", _textBox) as ScrollViewer;
+                bool pushedClip = false;
+                if (sv != null && sv.ViewportWidth > 0 && sv.ViewportHeight > 0)
+                {
+                    Point origin = sv.TranslatePoint(new Point(0, 0), this);
+                    dc.PushClip(new RectangleGeometry(new Rect(origin.X, origin.Y, sv.ViewportWidth, sv.ViewportHeight)));
+                    pushedClip = true;
+                }
+
+                try
+                {
+                    int textLen = text.Length;
+                    for (int i = 0; i < _spans.Count; i++)
+                    {
+                        TextSpan span = _spans[i];
+                        if (span.Length <= 0 || span.Start < 0 || span.Start + span.Length > textLen) continue;
+
+                        Rect rStart = _textBox.GetRectFromCharacterIndex(span.Start, false);
+                        Rect rEnd = _textBox.GetRectFromCharacterIndex(span.Start + span.Length - 1, true);
+                        if (rStart.IsEmpty || rEnd.IsEmpty ||
+                            double.IsInfinity(rStart.Left) || double.IsInfinity(rEnd.Right) ||
+                            double.IsNaN(rStart.Left) || double.IsNaN(rEnd.Right))
+                        {
+                            continue;
+                        }
+
+                        double left = Math.Min(rStart.Left, rEnd.Left);
+                        double right = Math.Max(rStart.Right, rEnd.Right);
+                        double top = Math.Min(rStart.Top, rEnd.Top);
+                        double bottom = Math.Max(rStart.Bottom, rEnd.Bottom);
+                        if (right <= left || bottom <= top) continue;
+
+                        dc.DrawRoundedRectangle(
+                            HighlightBrush,
+                            null,
+                            new Rect(left - 1.0, top, (right - left) + 2.0, bottom - top),
+                            2.0,
+                            2.0);
+                    }
+                }
+                finally
+                {
+                    if (pushedClip) dc.Pop();
+                }
+            }
+        }
+
+        private string ShowFormulaInputWindow(List<AutocompleteItem> autocompleteItems, string lastInputForPatient, EditorValidationContext validationContext = null)
         {
             Window win = new Window
             {
@@ -1591,9 +2235,25 @@ namespace VMS.TPS
             // Pre-seed 5 active lines so the user can move down immediately with the Down Arrow key
             string initialBlankLines = string.Concat(Enumerable.Repeat(Environment.NewLine, 4));
             TextBox tb = CreateStyledTextBox(initialBlankLines, fontSize: 13, readOnly: false, padding: 6);
+            tb.Background = Brushes.Transparent;
+            tb.BorderThickness = new Thickness(0);
             tb.CaretIndex = 0;
-            Grid.SetRow(tb, 0);
-            grid.Children.Add(tb);
+
+            VariableHighlightLayer highlightLayer = new VariableHighlightLayer(tb);
+            Grid editorHost = new Grid { Background = Brushes.White };
+            editorHost.Children.Add(highlightLayer);
+            editorHost.Children.Add(tb);
+
+            Border editorBorder = new Border
+            {
+                Background = Brushes.White,
+                BorderBrush = Brushes.Gray,
+                BorderThickness = new Thickness(1),
+                SnapsToDevicePixels = true,
+                Child = editorHost
+            };
+            Grid.SetRow(editorBorder, 0);
+            grid.Children.Add(editorBorder);
 
             // IntelliSense-style autocomplete popup anchored to the caret
             ListBox acList = new ListBox
@@ -1626,12 +2286,24 @@ namespace VMS.TPS
 
             bool suppressAutocomplete = false;
             bool ignoreSnippetTextChange = false;
+            bool suppressTypingHighlightSkip = false;
             int activeTokenStart = 0;
             SnippetSession activeSnippet = null;
+            List<TextSpan> currentUnidentifiedSpans = new List<TextSpan>();
             List<TemplatePreset> clinicTemplates = new List<TemplatePreset>();
             HashSet<string> existingStructureIds = new HashSet<string>(
                 (autocompleteItems ?? new List<AutocompleteItem>()).Select(it => it.MatchText),
                 StringComparer.OrdinalIgnoreCase);
+
+            Action<bool> refreshHighlights = (skipActiveTypingToken) =>
+            {
+                if (validationContext == null) return;
+                int? typingCaret = (skipActiveTypingToken && !suppressTypingHighlightSkip && tb.SelectionLength == 0)
+                    ? tb.CaretIndex
+                    : (int?)null;
+                currentUnidentifiedSpans = FindUnidentifiedVariableSpans(tb.Text ?? string.Empty, validationContext, typingCaret);
+                highlightLayer.SetSpans(currentUnidentifiedSpans);
+            };
 
             Action hideAutocomplete = () => { acPopup.IsOpen = false; };
 
@@ -1665,6 +2337,7 @@ namespace VMS.TPS
                 bool retrigger = chosen.AutoRetriggerAfterAccept;
 
                 suppressAutocomplete = true;
+                suppressTypingHighlightSkip = true;
                 if (isSnippet)
                 {
                     ignoreSnippetTextChange = true;
@@ -1688,8 +2361,11 @@ namespace VMS.TPS
                 finally
                 {
                     ignoreSnippetTextChange = false;
+                    suppressTypingHighlightSkip = false;
                     suppressAutocomplete = false;
                 }
+
+                refreshHighlights(false);
 
                 if (retrigger && updateAutocomplete != null)
                 {
@@ -1778,14 +2454,39 @@ namespace VMS.TPS
                     }
                 }
 
+                refreshHighlights(!suppressTypingHighlightSkip);
                 updateAutocomplete(false);
             };
 
+            tb.SelectionChanged += (s, e) =>
+            {
+                if (!suppressTypingHighlightSkip && validationContext != null)
+                {
+                    refreshHighlights(tb.SelectionLength == 0);
+                }
+            };
+            tb.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler((s, e) => highlightLayer.InvalidateVisual()));
+            tb.SizeChanged += (s, e) => highlightLayer.InvalidateVisual();
+
             tb.PreviewKeyDown += (s, e) =>
             {
-                // VS Code-style Ctrl+Space manual autocomplete trigger
+                // VS Code-style Ctrl+Space manual autocomplete trigger (fast-fix: auto-selects yellow unidentified variable)
                 if (e.Key == Key.Space && Keyboard.Modifiers == ModifierKeys.Control)
                 {
+                    if (validationContext != null && currentUnidentifiedSpans.Count > 0)
+                    {
+                        int selStart = tb.SelectionStart;
+                        int selEnd = tb.SelectionStart + tb.SelectionLength;
+                        for (int idx = 0; idx < currentUnidentifiedSpans.Count; idx++)
+                        {
+                            TextSpan sp = currentUnidentifiedSpans[idx];
+                            if (selStart >= sp.Start && selEnd <= sp.Start + sp.Length)
+                            {
+                                tb.Select(sp.Start, sp.Length);
+                                break;
+                            }
+                        }
+                    }
                     updateAutocomplete(true);
                     e.Handled = true;
                     return;
@@ -1970,6 +2671,7 @@ namespace VMS.TPS
                     hideAutocomplete();
                     activeSnippet = null;
                     suppressAutocomplete = true;
+                    suppressTypingHighlightSkip = true;
                     ignoreSnippetTextChange = true;
                     try
                     {
@@ -1982,8 +2684,10 @@ namespace VMS.TPS
                     finally
                     {
                         ignoreSnippetTextChange = false;
+                        suppressTypingHighlightSkip = false;
                         suppressAutocomplete = false;
                     }
+                    refreshHighlights(false);
                 }
                 cbTemplates.SelectedIndex = 0;
                 tb.Focus();
@@ -2033,6 +2737,7 @@ namespace VMS.TPS
                 hideAutocomplete();
                 activeSnippet = null;
                 suppressAutocomplete = true;
+                suppressTypingHighlightSkip = true;
                 ignoreSnippetTextChange = true;
                 try
                 {
@@ -2042,8 +2747,10 @@ namespace VMS.TPS
                 finally
                 {
                     ignoreSnippetTextChange = false;
+                    suppressTypingHighlightSkip = false;
                     suppressAutocomplete = false;
                 }
+                refreshHighlights(false);
                 tb.Focus();
             };
             leftBtnPanel.Children.Add(btnLoadLast);
