@@ -387,7 +387,6 @@ namespace VMS.TPS
         // =========================================================================
         internal const string SupportSubfolderName = "OptStructures";
         internal const string TemplatesConfigFileName = "OptStructures.config.txt";
-        internal const string DefaultTemplatesFileName = "OptStructures_templates.txt";
 
         internal static List<string> ResolveTemplatesFilePaths(string baseDirectory)
         {
@@ -455,21 +454,6 @@ namespace VMS.TPS
                 }
             }
 
-            string subTemplates = Path.Combine(supportDir, DefaultTemplatesFileName);
-            if (File.Exists(subTemplates))
-            {
-                results.Add(subTemplates);
-                return results;
-            }
-
-            string rootTemplates = Path.Combine(baseDirectory, DefaultTemplatesFileName);
-            if (File.Exists(rootTemplates))
-            {
-                results.Add(rootTemplates);
-                return results;
-            }
-
-            results.Add(subTemplates);
             return results;
         }
 
@@ -638,20 +622,6 @@ namespace VMS.TPS
             }
         }
 
-        internal static string BuildAppendedTemplateText(string existingText, string templateBody)
-        {
-            if (string.IsNullOrWhiteSpace(existingText))
-                return templateBody ?? string.Empty;
-
-            if (existingText.EndsWith("\r\n\r\n") || existingText.EndsWith("\n\n"))
-                return existingText + templateBody;
-
-            if (existingText.EndsWith("\r\n") || existingText.EndsWith("\n"))
-                return existingText + Environment.NewLine + templateBody;
-
-            return existingText + Environment.NewLine + Environment.NewLine + templateBody;
-        }
-
         // =========================================================================
         // 1. UI Windows (Blank Minimal Input Popup, Help Window, Summary Window)
         // =========================================================================
@@ -789,79 +759,6 @@ namespace VMS.TPS
                 "<TextBlock Text='{Binding DisplayText}' Foreground='Black' FontFamily='Consolas' FontSize='12.5' />" +
                 "</DataTemplate>";
             return (DataTemplate)XamlReader.Parse(xaml);
-        }
-
-        internal static ControlTemplate CreateLightComboBoxTemplate()
-        {
-            const string xaml =
-                "<ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' " +
-                "xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' TargetType='ComboBox'>" +
-                "<Grid>" +
-                "<ToggleButton x:Name='ToggleButton' Focusable='False' ClickMode='Press' " +
-                "IsChecked='{Binding Path=IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}'>" +
-                "<ToggleButton.Template>" +
-                "<ControlTemplate TargetType='ToggleButton'>" +
-                "<Border x:Name='border' Background='White' BorderBrush='Gray' BorderThickness='1' CornerRadius='3' SnapsToDevicePixels='True'>" +
-                "<Grid>" +
-                "<Grid.ColumnDefinitions>" +
-                "<ColumnDefinition Width='*' />" +
-                "<ColumnDefinition Width='20' />" +
-                "</Grid.ColumnDefinitions>" +
-                "<Path Grid.Column='1' HorizontalAlignment='Center' VerticalAlignment='Center' Fill='Black' Data='M 0 0 L 4 4 L 8 0 Z' />" +
-                "</Grid>" +
-                "</Border>" +
-                "<ControlTemplate.Triggers>" +
-                "<Trigger Property='IsMouseOver' Value='True'>" +
-                "<Setter TargetName='border' Property='Background' Value='#FFEAEAEA' />" +
-                "</Trigger>" +
-                "<Trigger Property='IsPressed' Value='True'>" +
-                "<Setter TargetName='border' Property='Background' Value='#FFD6D6D6' />" +
-                "</Trigger>" +
-                "</ControlTemplate.Triggers>" +
-                "</ControlTemplate>" +
-                "</ToggleButton.Template>" +
-                "</ToggleButton>" +
-                "<ContentPresenter x:Name='ContentSite' IsHitTestVisible='False' Content='{TemplateBinding SelectionBoxItem}' " +
-                "ContentTemplate='{TemplateBinding SelectionBoxItemTemplate}' Margin='8,3,22,3' VerticalAlignment='Center' HorizontalAlignment='Left' />" +
-                "<Popup x:Name='Popup' Placement='Bottom' IsOpen='{TemplateBinding IsDropDownOpen}' AllowsTransparency='False' Focusable='False' PopupAnimation='None'>" +
-                "<Border Background='White' BorderBrush='Gray' BorderThickness='1' MinWidth='{TemplateBinding ActualWidth}' MaxHeight='{TemplateBinding MaxDropDownHeight}' SnapsToDevicePixels='True'>" +
-                "<ScrollViewer Margin='1' SnapsToDevicePixels='True'>" +
-                "<StackPanel IsItemsHost='True' KeyboardNavigation.DirectionalNavigation='Contained' />" +
-                "</ScrollViewer>" +
-                "</Border>" +
-                "</Popup>" +
-                "</Grid>" +
-                "</ControlTemplate>";
-            return (ControlTemplate)XamlReader.Parse(xaml);
-        }
-
-        internal static Style CreateLightComboBoxItemStyle()
-        {
-            const string xaml =
-                "<Style xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' " +
-                "xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' TargetType='ComboBoxItem'>" +
-                "<Setter Property='Foreground' Value='Black' />" +
-                "<Setter Property='Background' Value='White' />" +
-                "<Setter Property='Padding' Value='8,4' />" +
-                "<Setter Property='Template'>" +
-                "<Setter.Value>" +
-                "<ControlTemplate TargetType='ComboBoxItem'>" +
-                "<Border x:Name='bd' Background='{TemplateBinding Background}' Padding='{TemplateBinding Padding}' SnapsToDevicePixels='True'>" +
-                "<ContentPresenter />" +
-                "</Border>" +
-                "<ControlTemplate.Triggers>" +
-                "<Trigger Property='IsHighlighted' Value='True'>" +
-                "<Setter TargetName='bd' Property='Background' Value='#FFB8DCFF' />" +
-                "</Trigger>" +
-                "<Trigger Property='IsMouseOver' Value='True'>" +
-                "<Setter TargetName='bd' Property='Background' Value='#FFEBF5FF' />" +
-                "</Trigger>" +
-                "</ControlTemplate.Triggers>" +
-                "</ControlTemplate>" +
-                "</Setter.Value>" +
-                "</Setter>" +
-                "</Style>";
-            return (Style)XamlReader.Parse(xaml);
         }
 
         private List<AutocompleteItem> BuildAutocompleteItems(StructureSet ss, PlanSetup plan, out EditorValidationContext validationContext)
@@ -1339,8 +1236,7 @@ namespace VMS.TPS
             if (q.Length == 0) return allKeys;
 
             return allKeys
-                .Where(item => item.MatchText.StartsWith(q, StringComparison.OrdinalIgnoreCase) ||
-                               item.MatchText.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0)
+                .Where(item => item.MatchText.StartsWith(q, StringComparison.OrdinalIgnoreCase))
                 .ToList();
         }
 
@@ -1390,8 +1286,6 @@ namespace VMS.TPS
 
             List<AutocompleteItem> matched = values
                 .Where(item => item.MatchText.StartsWith(q, StringComparison.OrdinalIgnoreCase))
-                .Concat(values.Where(item => !item.MatchText.StartsWith(q, StringComparison.OrdinalIgnoreCase) &&
-                                             item.MatchText.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0))
                 .ToList();
 
             if (matched.Count == 1 && matched[0].MatchText.Equals(q, StringComparison.OrdinalIgnoreCase))
@@ -1559,43 +1453,30 @@ namespace VMS.TPS
                 return allSorted;
             }
 
-            // When typing a digit/dot prefix outside quotes (e.g., '1' or '5'), only match names starting with
-            // that prefix so digit-prefixed structures like '1. GTV2000_R_Occipital' appear without popping up
-            // on margins/doses like 'CTV + 5mm' or 'isodose(100%)'.
-            bool prefixOnly = !startsWithQuote && (char.IsDigit(prefix[0]) || prefix[0] == '.');
-
-            List<AutocompleteItem> prefixMatches = new List<AutocompleteItem>();
-            List<AutocompleteItem> containsMatches = new List<AutocompleteItem>();
+            // Match strictly from the beginning (case-insensitive prefix match) so typing units like 'mm' or 'cm'
+            // never triggers mid-word matches such as 'AsymMargin'.
+            List<AutocompleteItem> matches = new List<AutocompleteItem>();
 
             foreach (AutocompleteItem item in allItems)
             {
                 if (item.MatchText.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
                 {
-                    prefixMatches.Add(item);
-                }
-                else if (!prefixOnly && item.MatchText.IndexOf(prefix, StringComparison.OrdinalIgnoreCase) >= 0)
-                {
-                    containsMatches.Add(item);
+                    matches.Add(item);
                 }
             }
 
-            prefixMatches.Sort(CompareAutocompleteItems);
-            containsMatches.Sort(CompareAutocompleteItems);
-
-            List<AutocompleteItem> combined = new List<AutocompleteItem>(prefixMatches.Count + containsMatches.Count);
-            combined.AddRange(prefixMatches);
-            combined.AddRange(containsMatches);
+            matches.Sort(CompareAutocompleteItems);
 
             // If the user already typed the only exact match, hide the popup so Enter inserts a newline naturally
             // (keep showing for required-argument function snippets like Ring/Margin/AsymMargin, or when Ctrl+Space forced)
-            if (!forceShow && combined.Count == 1 &&
-                (combined[0].InsertText.Equals(rawToken, StringComparison.OrdinalIgnoreCase) ||
-                 (combined[0].HideOnExactMatch && combined[0].MatchText.Equals(prefix, StringComparison.OrdinalIgnoreCase))))
+            if (!forceShow && matches.Count == 1 &&
+                (matches[0].InsertText.Equals(rawToken, StringComparison.OrdinalIgnoreCase) ||
+                 (matches[0].HideOnExactMatch && matches[0].MatchText.Equals(prefix, StringComparison.OrdinalIgnoreCase))))
             {
                 return new List<AutocompleteItem>();
             }
 
-            return combined;
+            return matches;
         }
 
         private static int CompareAutocompleteItems(AutocompleteItem a, AutocompleteItem b)
@@ -2637,75 +2518,6 @@ namespace VMS.TPS
             Button btnHelp = CreateStyledButton("Help", 80, 30);
             leftBtnPanel.Children.Add(btnHelp);
 
-            // Site-specific clinic templates dropdown (loaded asynchronously from config/shared UNC file; hidden if unavailable)
-            const string templatesHeader = "Templates (Alt+T)";
-            ComboBox cbTemplates = new ComboBox
-            {
-                Width = 155,
-                Height = 30,
-                Margin = new Thickness(8, 0, 0, 0),
-                Foreground = Brushes.Black,
-                Background = Brushes.White,
-                BorderBrush = Brushes.Gray,
-                MaxDropDownHeight = 260,
-                Visibility = Visibility.Collapsed,
-                OverridesDefaultStyle = true,
-                Style = new Style(typeof(ComboBox)),
-                Template = CreateLightComboBoxTemplate(),
-                ItemContainerStyle = CreateLightComboBoxItemStyle()
-            };
-
-            bool templateCanceledWithEsc = false;
-            cbTemplates.DropDownOpened += (s, e) => { templateCanceledWithEsc = false; };
-            cbTemplates.PreviewKeyDown += (s, e) =>
-            {
-                if (e.Key == Key.Escape)
-                {
-                    templateCanceledWithEsc = true;
-                }
-            };
-            cbTemplates.DropDownClosed += (s, e) =>
-            {
-                if (!templateCanceledWithEsc && cbTemplates.SelectedItem is TemplatePreset chosenPreset)
-                {
-                    hideAutocomplete();
-                    activeSnippet = null;
-                    suppressAutocomplete = true;
-                    suppressTypingHighlightSkip = true;
-                    ignoreSnippetTextChange = true;
-                    try
-                    {
-                        string current = tb.Text ?? string.Empty;
-                        string updated = BuildAppendedTemplateText(current, chosenPreset.Body);
-                        tb.Select(0, current.Length);
-                        tb.SelectedText = updated;
-                        tb.CaretIndex = tb.Text.Length;
-                    }
-                    finally
-                    {
-                        ignoreSnippetTextChange = false;
-                        suppressTypingHighlightSkip = false;
-                        suppressAutocomplete = false;
-                    }
-                    refreshHighlights(false);
-                }
-                cbTemplates.SelectedIndex = 0;
-                tb.Focus();
-            };
-            leftBtnPanel.Children.Add(cbTemplates);
-
-            // Alt+T keyboard shortcut opens Templates dropdown without touching the mouse
-            win.PreviewKeyDown += (s, e) =>
-            {
-                if (e.Key == Key.System && e.SystemKey == Key.T && cbTemplates.Visibility == Visibility.Visible)
-                {
-                    hideAutocomplete();
-                    cbTemplates.Focus();
-                    cbTemplates.IsDropDownOpen = true;
-                    e.Handled = true;
-                }
-            };
-
             // Load clinic templates asynchronously off the UI thread so UNC share latency never slows window startup
             bool windowClosed = false;
             win.Closed += (s, e) => { windowClosed = true; };
@@ -2719,14 +2531,6 @@ namespace VMS.TPS
                 {
                     if (windowClosed) return;
                     clinicTemplates = loaded;
-                    List<object> comboItems = new List<object>(loaded.Count + 1) { templatesHeader };
-                    foreach (TemplatePreset preset in loaded)
-                    {
-                        comboItems.Add(preset);
-                    }
-                    cbTemplates.ItemsSource = comboItems;
-                    cbTemplates.SelectedIndex = 0;
-                    cbTemplates.Visibility = Visibility.Visible;
                 }));
             });
 
@@ -2894,9 +2698,8 @@ Built-in Commands:
   srs_wire      Extract SRS open-face mask wire via 3D connected-component tracking (NS_Wires [HighRes], Body_Identify, update BODY)
                 srs_wire
 
-Clinic Templates (place OptStructures_templates.txt or OptStructures.config.txt in OptStructures\ next to OptStructures.esapi.dll):
-  Type '@' (e.g., '@', '@Brain') to insert a template from the keyboard autocomplete list,
-  or press Alt+T / click 'Templates' in the bottom-left bar to append a site preset.
+Clinic Templates (configured via OptStructures\OptStructures.config.txt next to OptStructures.esapi.dll):
+  Type '@' (e.g., '@', '@Brain', '@HN') to search and insert a template from the autocomplete list.
 
 Disclaimer:
   Provided ""AS IS"" under the MIT License without warranty. Not a medical device.

@@ -27,7 +27,7 @@
    - Assign the final target via **`target.SegmentVolume = tmpDose.SegmentVolume;`** so Eclipse External Beam Planning immediately recognizes the non-empty structure (avoiding the EBP quirk where `ConvertDoseLevelToStructure` appears empty until switching to Contouring).
 7. **Numeric & privacy safety:**
    - Always parse/format numbers with `CultureInfo.InvariantCulture`.
-   - Never commit hospital/clinic UNC paths (`OptStructures.config.txt`, `OptStructures_templates.txt` are gitignored) and never write plain-text `Patient.Id` / PHI to disk (`Load Last Input` keys by SHA-256 hash of `Patient.Id`).
+   - Never commit hospital/clinic UNC paths (`OptStructures.config.txt` is gitignored) and never write plain-text `Patient.Id` / PHI to disk (`Load Last Input` keys by SHA-256 hash of `Patient.Id`).
 8. **PTV & self-update preservation rules:**
    - Input PTV check (`IsPtvStructure`): `DicomType == "PTV"` AND `Id` starts with `"PTV"` (case-insensitive).
    - Existing LHS preservation (`ShouldPreserveExistingProperties`): if the LHS target already exists AND either **appears on the RHS** (e.g., `BODY = BODY - NS_Wires`, `Brainstem = Brainstem - PTV`, or via a wildcard matching itself) or starts with `"PTV"` (`IsPtvNamedId`, case-insensitive), preserve its existing `Color`, `IsHighResolution`, and `DicomType` unless explicitly overridden in `[ ... ]`.
@@ -45,8 +45,8 @@
   - Snippet Tab-stops (`Tab` / `Shift+Tab` / `Esc`) for multi-field templates:
     - Single self-explanatory parameter → positional: `Margin(structure, 0mm)`, `isodose` (4 choices: `107%`, `100%` [editable], `95%`, active plan's 100% absolute dose e.g. `5000cGy` [editable]), `autocrop` (3 direct choices: `autocrop(0)` [wide: 4%/mm, default], `autocrop(1)` [medium: 6%/mm], `autocrop(2)` [tight: 8%/mm]).
     - 2+ order-sensitive parameters → named: `Ring(structure, outer=0mm, inner=0mm) & BODY`, `AsymMargin` (2 direct choices: `Outer` `[expand]` and `Inner` `[shrink]`), `CI(PTV=..., Dose=...)` (smart pre-fill from single PTV name & PTV/plan 100% dose).
-- **Clinic Site Templates:** Loaded asynchronously in parallel on a background thread from `OptStructures\OptStructures_templates.txt` next to `OptStructures.esapi.dll` (or one or more template paths listed in gitignored `OptStructures\OptStructures.config.txt`, keeping all presets and labeling duplicate names by source file; falls back to root next to DLL). Triggered keyboard-first via `@` in the editor or `Alt+T` / bottom-left **Templates** dropdown (appends on a new line).
-- **Bottom-left buttons:** **Help** (modeless copyable examples window), **Templates (`Alt+T`)** (hidden if none loaded), **Load Last Input** (hidden unless saved SHA-256 `Patient.Id` matches).
+- **Clinic Site Templates:** Loaded asynchronously in parallel on a background thread from one or more template file paths listed in gitignored `OptStructures\OptStructures.config.txt` next to `OptStructures.esapi.dll` (prefers `Assembly.CodeBase` for Eclipse shadow-copy safety; falls back to root `OptStructures.config.txt`; keeps all presets and labels duplicate names by source file). Triggered keyboard-first via `@` in the editor (`@`, `@Brain`, etc.).
+- **Bottom-left buttons:** **Help** (modeless copyable examples window), **Load Last Input** (hidden unless saved SHA-256 `Patient.Id` matches).
 
 ### 2. Formula Engine & Defaults
 - Syntax: `NewStructureID = Expression [Code=..., Type=..., Color=..., High_Resolution=...]`

@@ -7,9 +7,8 @@
 # Multiple files are read in parallel in the background (zero UI startup delay).
 # All templates from all listed files are kept; if two files share a [Template Name],
 # each duplicate is automatically labeled with its file name, e.g. "H&N SIB (Clinic)" and "H&N SIB (jsmith)".
+# Dosimetrists search and insert templates by typing '@' in the editor (e.g., '@' or '@Brain').
 # Lines starting with '#' or '//' are ignored.
-# If OptStructures.config.txt is absent, OptStructures automatically looks for
-# OptStructures\OptStructures_templates.txt (then OptStructures_templates.txt next to the DLL).
 
 TemplatesPath = \\server\share\Eclipse\Clinic_templates.txt
 # TemplatesPath = \\server\share\Eclipse\HN_templates.txt

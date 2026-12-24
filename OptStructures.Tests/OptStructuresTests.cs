@@ -490,16 +490,12 @@ namespace OptStructures.Tests
             var lbTemplate = Script.CreateLightListBoxTemplate();
             var lbiStyle = Script.CreateLightListBoxItemStyle();
             var itemTemplate = Script.CreateLightAutocompleteItemTemplate();
-            var cbTemplate = Script.CreateLightComboBoxTemplate();
-            var cbiStyle = Script.CreateLightComboBoxItemStyle();
 
             Assert.IsNotNull(tbTemplate);
             Assert.IsNotNull(btnTemplate);
             Assert.IsNotNull(lbTemplate);
             Assert.IsNotNull(lbiStyle);
             Assert.IsNotNull(itemTemplate);
-            Assert.IsNotNull(cbTemplate);
-            Assert.IsNotNull(cbiStyle);
             Assert.IsNotNull(typeof(Script.AutocompleteItem).GetProperty("DisplayText"));
         }
 
@@ -545,7 +541,7 @@ namespace OptStructures.Tests
         }
 
         [TestMethod]
-        public void FilterAutocompleteItems_RanksPrefixBeforeContainsAndSupportsDigitPrefixedStructures()
+        public void FilterAutocompleteItems_MatchesPrefixOnlyAndSupportsDigitPrefixedStructures()
         {
             var items = new List<Script.AutocompleteItem>
             {
@@ -556,12 +552,15 @@ namespace OptStructures.Tests
             };
             Script.AddBuiltInAutocompleteItems(items);
 
-            // Prefix matches first (alphabetical), then contains matches
+            // Prefix-only matches (alphabetical): 'brain' matches Brain and Brainstem, NOT PTV3000_Brainstem
             var brainMatches = Script.FilterAutocompleteItems(items, "brain", "brain");
-            Assert.AreEqual(3, brainMatches.Count);
+            Assert.AreEqual(2, brainMatches.Count);
             Assert.AreEqual("Brain", brainMatches[0].MatchText);
             Assert.AreEqual("Brainstem", brainMatches[1].MatchText);
-            Assert.AreEqual("PTV3000_Brainstem", brainMatches[2].MatchText);
+
+            // Typing unit 'mm' must NOT match mid-word 'AsymMargin'
+            var mmMatches = Script.FilterAutocompleteItems(items, "mm", "mm");
+            Assert.AreEqual(0, mmMatches.Count);
 
             // Digit prefix matches structures starting with '1' / '1.' without matching 'PTV3000' on '3'
             var digitMatches = Script.FilterAutocompleteItems(items, "1.", "1.");
@@ -858,39 +857,29 @@ namespace OptStructures.Tests
         }
 
         [TestMethod]
-        public void ResolveTemplatesFilePath_PrefersSupportSubfolderAndSupportsConfigAndRootFallback()
+        public void ResolveTemplatesFilePaths_ReadsConfigFromSupportSubfolderOrRootOnly()
         {
             string tempDir = Path.Combine(Path.GetTempPath(), $"OptStructures_Cfg_{Guid.NewGuid():N}");
             string subDir = Path.Combine(tempDir, Script.SupportSubfolderName);
             Directory.CreateDirectory(tempDir);
             try
             {
-                // 1. Neither subfolder nor root exists -> returns preferred subfolder path
-                string defaultPath = Script.ResolveTemplatesFilePath(tempDir);
-                Assert.AreEqual(Path.Combine(subDir, Script.DefaultTemplatesFileName), defaultPath);
+                // 1. No config file -> returns empty list (no default OptStructures_templates.txt lookup)
+                Assert.AreEqual(0, Script.ResolveTemplatesFilePaths(tempDir).Count);
+                Assert.IsNull(Script.ResolveTemplatesFilePath(tempDir));
 
-                // 2. Root templates file exists (legacy layout) -> falls back to root file
-                string rootTpl = Path.Combine(tempDir, Script.DefaultTemplatesFileName);
-                File.WriteAllText(rootTpl, "[Root]\nsrs_wire\n");
-                Assert.AreEqual(rootTpl, Script.ResolveTemplatesFilePath(tempDir));
-
-                // 3. Subfolder templates file exists -> preferred over root file
-                Directory.CreateDirectory(subDir);
-                string subTpl = Path.Combine(subDir, Script.DefaultTemplatesFileName);
-                File.WriteAllText(subTpl, "[Sub]\nsrs_wire\n");
-                Assert.AreEqual(subTpl, Script.ResolveTemplatesFilePath(tempDir));
-
-                // 4. Root config file with TemplatesPath = ...
+                // 2. Root config file with TemplatesPath = ...
                 string rootCfg = Path.Combine(tempDir, Script.TemplatesConfigFileName);
-                File.WriteAllText(rootCfg, "# comment\nTemplatesPath = \\\\server\\share\\OptStructures_templates.txt\n");
-                Assert.AreEqual(@"\\server\share\OptStructures_templates.txt", Script.ResolveTemplatesFilePath(tempDir));
+                File.WriteAllText(rootCfg, "# comment\nTemplatesPath = \\\\server\\share\\Clinic_templates.txt\n");
+                Assert.AreEqual(@"\\server\share\Clinic_templates.txt", Script.ResolveTemplatesFilePath(tempDir));
 
-                // 5. Subfolder config file overrides root config and resolves relative paths against OptStructures\
+                // 3. Subfolder config file overrides root config and resolves relative paths against OptStructures\
+                Directory.CreateDirectory(subDir);
                 string subCfg = Path.Combine(subDir, Script.TemplatesConfigFileName);
                 File.WriteAllText(subCfg, "TemplatesPath = clinic_presets.txt\n");
                 Assert.AreEqual(Path.Combine(subDir, "clinic_presets.txt"), Script.ResolveTemplatesFilePath(tempDir));
 
-                // 6. Subfolder config with plain quoted absolute path
+                // 4. Subfolder config with plain quoted absolute path
                 File.WriteAllText(subCfg, "\"C:\\Clinic\\Templates\\my_templates.txt\"\n");
                 Assert.AreEqual(@"C:\Clinic\Templates\my_templates.txt", Script.ResolveTemplatesFilePath(tempDir));
             }
@@ -955,7 +944,7 @@ namespace OptStructures.Tests
         }
 
         [TestMethod]
-        public void TemplateAutocomplete_TriggersOnAtSignFiltersAndAppendsSafely()
+        public void TemplateAutocomplete_TriggersOnAtSignAndFiltersTemplates()
         {
             var templates = new List<Script.TemplatePreset>
             {
@@ -982,11 +971,6 @@ namespace OptStructures.Tests
             Assert.AreEqual(1, matched.Count);
             Assert.AreEqual("Brain SRS  [template]", matched[0].DisplayText);
             Assert.AreEqual("srs_wire", matched[0].InsertText);
-
-            // Append helper preserves existing formulas
-            Assert.AreEqual("srs_wire", Script.BuildAppendedTemplateText("", "srs_wire"));
-            string appended = Script.BuildAppendedTemplateText("autocrop(4%)", "srs_wire");
-            Assert.AreEqual("autocrop(4%)" + Environment.NewLine + Environment.NewLine + "srs_wire", appended);
         }
 
         [TestMethod]

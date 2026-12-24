@@ -1,38 +1,34 @@
-# OptStructures — Shared Clinic Templates Example
+# OptStructures — Clinic Templates Format Example
 #
-# Recommended: Create an OptStructures\ subfolder next to OptStructures.esapi.dll
-# and copy this file there as:
-#   OptStructures\OptStructures_templates.txt
-# (Placing OptStructures_templates.txt directly next to OptStructures.esapi.dll also works as a fallback.)
-# Edit it anytime in Notepad — no recompile is needed when you add or edit templates.
+# Save one or more template files in your shared clinic folder (or OptStructures\ subfolder)
+# and list their paths in OptStructures\OptStructures.config.txt (one path per line).
+# Edit template files anytime in Notepad — no recompile is needed when you add or edit templates.
 #
 # Format:
 #   Start each preset with [Template Name] on its own line.
 #   Everything below it until the next [Template Name] is inserted verbatim.
-#   Dosimetrists can trigger templates via keyboard ('@' in the editor or Alt+T)
-#   or from the 'Templates' dropdown in the bottom-left bar.
+#   Dosimetrists search and insert templates by typing '@' in the editor (e.g., '@' or '@Brain').
 
 [H&N SIB]
 # Auto-crop lower-dose PTVs away from higher doses (0=wide 4%/mm, 1=medium 6%/mm, 2=tight 8%/mm)
 autocrop(0)
 zParotid_L_opt = Parotid_L - (PTV* + 3mm)
 zParotid_R_opt = Parotid_R - (PTV* + 3mm)
-zCord_PRV = "Spinal Cord" + 5mm
-zBrainstem_PRV = Brainstem + 3mm
-zRing_Near = Ring(PTV*, outer=5mm, inner=0mm) & BODY
-zRing_Mid = Ring(PTV*, outer=20mm, inner=-5mm) & BODY
+zRing_Near = Ring(PTV*, outer=2cm, inner=0.5cm) & BODY
+zRing_Mid = Ring(PTV*, outer=4cm, inner=-2cm) & BODY
 
 [Prostate]
-PTV_Pros = AsymMargin(CTV_Pros, Outer, L=5mm, R=5mm, A=5mm, P=3mm, S=5mm, I=5mm) [Type=PTV]
+autocrop(0)
 zRectum_opt = Rectum - (PTV_Pros + 3mm)
 zBladder_opt = Bladder - (PTV_Pros + 3mm)
 zRing = Ring(PTV_Pros, outer=20mm, inner=-3mm) & BODY
 
+[Lung_SBRT]
+zRindIn = PTV - ITV
+zRindOut = Ring(PTV_Pros, outer=20mm, inner=-3mm)
+
 [Brain SRS]
 srs_wire
-zRing_5mm = Ring(PTV*, outer=5mm, inner=0mm) & BODY
-zRing_15mm = Ring(PTV*, outer=15mm, inner=-5mm) & BODY
-CI(PTV=PTV_SRS, Dose=20Gy)
 
 [Skin 3mm]
 Skin = Ring(BODY, outer=0cm, inner=0.3cm) [Color=Yellow]
